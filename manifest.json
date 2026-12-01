@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "点击文章一键发布流水线",
+  "description": "在 growth.clwhub.com/blog 页面注入发布按钮，复制 Markdown 后自动分发到各发文平台",
+  "version": "0.1.0",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "storage",
+    "clipboardRead",
+    "clipboardWrite"
+  ],
+  "host_permissions": [
+    "https://growth.clwhub.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://growth.clwhub.com/blog/*"],
+      "js": ["content/blog.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://edit.wemd.app/*", "https://juejin.cn/*", "https://zhuanlan.zhihu.com/*", "https://www.cnblogs.com/*", "https://mp.weixin.qq.com/*", "https://jimmysong.io/*"],
+      "js": ["content/platform.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "发布流水线",
+    "default_popup": "popup/popup.html"
+  }
+}
