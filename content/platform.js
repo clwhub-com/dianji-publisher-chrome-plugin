@@ -590,12 +590,26 @@
         if (titleEl.tagName === "TEXTAREA" || titleEl.tagName === "INPUT") {
           fillTitleElement(titleEl, short);
         } else {
+          // 标题是 Lexical 富文本编辑器，会持久化恢复上次的标题。
+          // 直接派发 paste 时 Lexical 内部 selection 尚未同步成全选，新标题会拼接到旧标题后，
+          // 因此先全选旧标题、等 Lexical 从 DOM 同步 selection，再用 insertText 覆盖。
           document.execCommand("selectAll", false, null);
-          const dt = new DataTransfer();
-          dt.setData("text/plain", short);
-          titleEl.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
-          await sleep(100);
-          if (!titleEl.textContent.trim()) {
+          await sleep(120);
+
+          titleEl.dispatchEvent(new InputEvent("input", {
+            data: short,
+            inputType: "insertText",
+            bubbles: true,
+            cancelable: true
+          }));
+          await sleep(120);
+
+          // 兜底：仍残留旧标题则全选删除后重填
+          if (getElementText(titleEl).trim() !== short) {
+            document.execCommand("selectAll", false, null);
+            await sleep(80);
+            document.execCommand("delete", false, null);
+            await sleep(50);
             document.execCommand("insertText", false, short);
             await sleep(80);
           }
