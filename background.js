@@ -40,12 +40,12 @@ async function runPipelineInner({ markdown, title }) {
 
   // 预处理（源文章复制 Markdown 副本后、打开各平台之前）：
   // 不支持 Markdown 的富文本平台（公众号、知乎、搜狐、百家号）需要内联样式 HTML
-  let wechatHtml = null;
+  let richHtml = null;
   if (enabled.some((p) => !p.supportsMarkdown)) {
     try {
-      const r = await preprocessWechatHtml(markdown);
+      const r = await preprocessRichHtml(markdown);
       if (r.ok && r.html) {
-        wechatHtml = r.html;
+        richHtml = r.html;
         console.log("[pipeline] WeMD 排版成功，HTML 长度:", r.html.length);
       } else {
         console.warn("[pipeline] WeMD 排版失败，富文本平台将退回纯文本粘贴:", r?.error);
@@ -82,7 +82,7 @@ async function runPipelineInner({ markdown, title }) {
   let lastActivatedTabId = null;
   for (const { platform, tab } of openedTargets) {
     try {
-      const pasteHtml = !platform.supportsMarkdown ? wechatHtml : undefined;
+      const pasteHtml = !platform.supportsMarkdown ? richHtml : undefined;
 
       await activateTab(tab.id);
       lastActivatedTabId = tab.id;
@@ -462,7 +462,7 @@ function waitForWechatEditorReady(tabId, platform) {
 
 // ==================== WeMD 排版预处理 ====================
 
-async function preprocessWechatHtml(markdown) {
+async function preprocessRichHtml(markdown) {
   const tab = await openWemdTab();
   await sleep(TAB_SETTLE_DELAY);
 

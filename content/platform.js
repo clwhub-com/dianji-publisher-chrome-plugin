@@ -414,7 +414,7 @@
         return { ok: false, retry: true, error: "公众号标题输入框尚未就绪" };
       }
       fillTitleElement(titleEl, title.slice(0, 64));
-      titleFilled = getElementText(titleEl).trim().length > 0;
+      titleFilled = getEditorText(titleEl).trim().length > 0;
     }
 
     const body = findWechatBody();
@@ -557,7 +557,7 @@
     );
     await sleep(120);
 
-    if (getElementText(titleEl).trim() !== short) {
+    if (getEditorText(titleEl).trim() !== short) {
       execCmd(document, "selectAll");
       await sleep(80);
       execCmd(document, "delete");
@@ -694,13 +694,6 @@
       return editor.value || "";
     }
     return editor.textContent || "";
-  }
-
-  function getElementText(el) {
-    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-      return el.value || "";
-    }
-    return el.textContent || "";
   }
 
   function setNativeValue(el, value) {
