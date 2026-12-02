@@ -8,6 +8,8 @@ const PLATFORMS = [
   { id: "juejin", name: "掘金", url: "https://juejin.cn/editor/drafts/new", matchUrl: "https://juejin.cn/editor/drafts/*", supportsMarkdown: true, enabled: true },
   { id: "zhihu", name: "知乎专栏", url: "https://zhuanlan.zhihu.com/write", matchUrl: "https://zhuanlan.zhihu.com/write*", supportsMarkdown: false, enabled: true },
   { id: "cnblogs", name: "博客园", url: "https://i.cnblogs.com/posts/edit", matchUrl: "https://i.cnblogs.com/posts/edit*", supportsMarkdown: true, enabled: true },
+  { id: "sohu", name: "搜狐号", url: "https://mp.sohu.com/mpfe/v4/contentManagement/news/addarticle", matchUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/news/addarticle*", supportsMarkdown: false, enabled: true },
+  { id: "baijiahao", name: "百家号", url: "https://baijiahao.baidu.com/builder/rc/edit?type=news", matchUrl: "https://baijiahao.baidu.com/builder/rc/edit*", supportsMarkdown: false, enabled: true },
   // 微信公众号：编辑页 URL 需要动态 token，先开首页由 content script 取 token 再跳转，
   // 流程为两段式（deferred），见 runPipeline 中的二次等待逻辑
   { id: "wechat", name: "微信公众号", url: "https://mp.weixin.qq.com/", matchUrl: "https://mp.weixin.qq.com/*", supportsMarkdown: false, enabled: true }

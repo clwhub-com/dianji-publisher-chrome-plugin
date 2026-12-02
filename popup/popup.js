@@ -4,6 +4,8 @@ const PLATFORMS = [
   { id: "juejin", name: "掘金", enabled: true },
   { id: "zhihu", name: "知乎专栏", enabled: true },
   { id: "cnblogs", name: "博客园", enabled: true },
+  { id: "sohu", name: "搜狐号", enabled: true },
+  { id: "baijiahao", name: "百家号", enabled: true },
   { id: "wechat", name: "微信公众号", enabled: true }
 ];
 

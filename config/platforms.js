@@ -42,6 +42,24 @@ const PLATFORMS = [
     enabled: true
   },
   {
+    id: "sohu",
+    name: "搜狐号",
+    url: "https://mp.sohu.com/mpfe/v4/contentManagement/news/addarticle",
+    matchUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/news/addarticle*",
+    editorSelector: ".ProseMirror, .ql-editor, [contenteditable=true], iframe#ueditor_0", // TODO: 调试确认
+    supportsMarkdown: false,
+    enabled: true
+  },
+  {
+    id: "baijiahao",
+    name: "百家号",
+    url: "https://baijiahao.baidu.com/builder/rc/edit?type=news",
+    matchUrl: "https://baijiahao.baidu.com/builder/rc/edit*",
+    editorSelector: "iframe#ueditor_0, .ProseMirror, [contenteditable=true]", // TODO: 调试确认
+    supportsMarkdown: false,
+    enabled: true
+  },
+  {
     id: "wechat",
     name: "微信公众号",
     url: "https://mp.weixin.qq.com/",

@@ -156,6 +156,16 @@
       return doPasteJuejin({ markdown, title: resolvedTitle });
     }
 
+    // 搜狐号特殊处理：Vue/React 富文本编辑器，优先走原生剪贴板粘贴内联样式 HTML
+    if (location.hostname === "mp.sohu.com") {
+      return doPasteSohu({ markdown, title: resolvedTitle, html });
+    }
+
+    // 百家号特殊处理：UEditor / React 富文本编辑器，优先走原生剪贴板粘贴内联样式 HTML
+    if (location.hostname === "baijiahao.baidu.com") {
+      return doPasteBaijiahao({ markdown, title: resolvedTitle, html });
+    }
+
     // TODO: 从 config/platforms.js 把各平台 editorSelector 固化到这里，
     //       或改为 background 动态注入时带上 selector。先做通用兜底。
     const editor = findEditor();
@@ -435,6 +445,323 @@
       const rb = b.getBoundingClientRect();
       return rb.width * rb.height - ra.width * ra.height;
     })[0] || null;
+  }
+
+  // ==================== 搜狐号 ====================
+
+  async function doPasteSohu({ markdown, title, html }) {
+    const editor = findSohuEditor();
+    if (!editor) {
+      return { ok: false, retry: true, error: "搜狐号编辑器尚未就绪" };
+    }
+
+    // 先填标题
+    fillTitle(title);
+
+    const doc = editor.ownerDocument || document;
+    editor.focus();
+    await sleep(100);
+    if (getEditorText(editor).trim()) {
+      doc.execCommand("selectAll", false, null);
+      doc.execCommand("delete", false, null);
+      await sleep(50);
+    }
+
+    if (html) {
+      const tmp = document.createElement("div");
+      tmp.innerHTML = html;
+      const plainText = tmp.textContent || "";
+
+      // 优先走真实系统剪贴板 + 原生 execCommand("paste")
+      try {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([html], { type: "text/html" }),
+            "text/plain": new Blob([plainText], { type: "text/plain" })
+          })
+        ]);
+        editor.focus();
+        await sleep(80);
+        const nativeOk = doc.execCommand("paste");
+        await sleep(600);
+        if (nativeOk || getEditorText(editor).trim()) {
+          console.log("[dianji] 搜狐号通过原生剪贴板 paste 写入成功, nativeOk=", nativeOk);
+          return { ok: true, method: "sohu-native-paste" };
+        }
+      } catch (err) {
+        console.warn("[dianji] 搜狐号原生剪贴板 paste 失败，尝试合成事件兜底:", err);
+      }
+
+      const dt = new DataTransfer();
+      dt.setData("text/html", html);
+      dt.setData("text/plain", plainText);
+
+      editor.focus();
+      await sleep(80);
+      editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      await sleep(600);
+
+      if (getEditorText(editor).trim()) {
+        console.log("[dianji] 搜狐号通过 paste-event 写入成功");
+        return { ok: true, method: "sohu-paste-event" };
+      }
+
+      doc.execCommand("insertHTML", false, html);
+      await sleep(300);
+      if (getEditorText(editor).trim()) {
+        console.log("[dianji] 搜狐号通过 execCommand insertHTML 写入成功");
+        return { ok: true, method: "sohu-execCommand-insertHTML" };
+      }
+
+      editor.innerHTML = html;
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      return getEditorText(editor).trim()
+        ? { ok: true, method: "sohu-innerHTML" }
+        : { ok: false, error: "搜狐号富文本 HTML 写入失败" };
+    }
+
+    const dt = new DataTransfer();
+    dt.setData("text/plain", markdown);
+    editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    await sleep(150);
+
+    if (!getEditorText(editor).trim()) {
+      doc.execCommand("insertText", false, markdown);
+    }
+    return getEditorText(editor).trim()
+      ? { ok: true, method: "sohu-plain" }
+      : { ok: false, error: "搜狐号正文写入失败" };
+  }
+
+  function findSohuEditor() {
+    // 1) 主文档中的富文本编辑器（ProseMirror / Quill / WangEditor / contenteditable）
+    const directCandidates = [
+      ...document.querySelectorAll(
+        '.ProseMirror, .ql-editor, .w-e-text, .public-DraftEditor-content, [contenteditable="true"], [contenteditable=""]'
+      )
+    ].filter((el) => {
+      const label =
+        (el.getAttribute("placeholder") || "") +
+        (el.getAttribute("data-placeholder") || "") +
+        (el.getAttribute("aria-label") || "");
+      if (/标题/i.test(label)) return false;
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return rect.width > 150 && rect.height > 16 && style.display !== "none" && style.visibility !== "hidden";
+    });
+    if (directCandidates.length > 0) {
+      return directCandidates.sort((a, b) => {
+        const ra = a.getBoundingClientRect();
+        const rb = b.getBoundingClientRect();
+        return rb.width * rb.height - ra.width * ra.height;
+      })[0];
+    }
+
+    // 2) 兜底：UEditor / TinyMCE 等同源 iframe 编辑器
+    const iframe = document.querySelector("iframe#ueditor_0")
+      || [...document.querySelectorAll("iframe")].find((f) => {
+        try {
+          const b = f.contentDocument?.body;
+          const rect = f.getBoundingClientRect();
+          return b && b.isContentEditable && rect.width > 150 && rect.height > 40;
+        } catch {
+          return false;
+        }
+      });
+    return iframe?.contentDocument?.body || null;
+  }
+
+  // ==================== 百家号 ====================
+
+  async function doPasteBaijiahao({ markdown, title, html }) {
+    const editor = findBaijiahaoEditor();
+    if (!editor) {
+      return { ok: false, retry: true, error: "百家号编辑器尚未就绪" };
+    }
+
+    // 先填标题（百家号标题上限 64 字，标题框为 Lexical 富文本编辑器）
+    let titleFilled = !title;
+    if (title) {
+      const titleEl = findBaijiahaoTitleElement(editor);
+      if (titleEl) {
+        const short = title.slice(0, 64);
+        titleEl.focus();
+        await sleep(80);
+        if (titleEl.tagName === "TEXTAREA" || titleEl.tagName === "INPUT") {
+          fillTitleElement(titleEl, short);
+        } else {
+          document.execCommand("selectAll", false, null);
+          const dt = new DataTransfer();
+          dt.setData("text/plain", short);
+          titleEl.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+          await sleep(100);
+          if (!titleEl.textContent.trim()) {
+            document.execCommand("insertText", false, short);
+            await sleep(80);
+          }
+        }
+        titleFilled = getElementText(titleEl).trim().length > 0;
+      } else {
+        console.warn("[dianji] 未找到百家号标题输入框");
+      }
+    }
+
+    const doc = editor.ownerDocument || document;
+    editor.focus();
+    await sleep(100);
+    if (getEditorText(editor).trim()) {
+      doc.execCommand("selectAll", false, null);
+      doc.execCommand("delete", false, null);
+      await sleep(50);
+    }
+
+    if (html) {
+      const tmp = document.createElement("div");
+      tmp.innerHTML = html;
+      const plainText = tmp.textContent || "";
+
+      // 优先走真实系统剪贴板 + 原生 execCommand("paste")
+      try {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([html], { type: "text/html" }),
+            "text/plain": new Blob([plainText], { type: "text/plain" })
+          })
+        ]);
+        editor.focus();
+        await sleep(80);
+        const nativeOk = doc.execCommand("paste");
+        await sleep(600);
+        if (nativeOk || getEditorText(editor).trim()) {
+          console.log("[dianji] 百家号通过原生剪贴板 paste 写入成功, nativeOk=", nativeOk);
+          return { ok: true, method: "baijiahao-native-paste" };
+        }
+      } catch (err) {
+        console.warn("[dianji] 百家号原生剪贴板 paste 失败，尝试合成事件兜底:", err);
+      }
+
+      const dt = new DataTransfer();
+      dt.setData("text/html", html);
+      dt.setData("text/plain", plainText);
+
+      editor.focus();
+      await sleep(80);
+      editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      await sleep(600);
+
+      if (getEditorText(editor).trim()) {
+        console.log("[dianji] 百家号通过 paste-event 写入成功");
+        return { ok: true, method: "baijiahao-paste-event" };
+      }
+
+      doc.execCommand("insertHTML", false, html);
+      await sleep(300);
+      if (getEditorText(editor).trim()) {
+        console.log("[dianji] 百家号通过 execCommand insertHTML 写入成功");
+        return { ok: true, method: "baijiahao-execCommand-insertHTML" };
+      }
+
+      editor.innerHTML = html;
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      return getEditorText(editor).trim()
+        ? { ok: true, method: "baijiahao-innerHTML" }
+        : { ok: false, error: "百家号富文本 HTML 写入失败" };
+    }
+
+    const dt = new DataTransfer();
+    dt.setData("text/plain", markdown);
+    editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    await sleep(150);
+
+    if (!getEditorText(editor).trim()) {
+      doc.execCommand("insertText", false, markdown);
+    }
+    return getEditorText(editor).trim()
+      ? { ok: true, method: "baijiahao-plain" }
+      : { ok: false, error: "百家号正文写入失败" };
+  }
+
+  function findBaijiahaoEditor() {
+    // 1) 优先查找 UEditor / 同源 iframe 编辑器（百家号常用 UEditor）
+    const iframe = document.querySelector("iframe#ueditor_0")
+      || [...document.querySelectorAll("iframe")].find((f) => {
+        try {
+          const b = f.contentDocument?.body;
+          const rect = f.getBoundingClientRect();
+          return b && b.isContentEditable && rect.width > 150 && rect.height > 40;
+        } catch {
+          return false;
+        }
+      });
+    if (iframe) return iframe.contentDocument?.body || null;
+
+    // 2) 兜底：主文档中的 ProseMirror / contenteditable 富文本编辑器（排除标题框）
+    const directCandidates = [
+      ...document.querySelectorAll(
+        '.ProseMirror, .ql-editor, [contenteditable="true"], [contenteditable=""]'
+      )
+    ].filter((el) => {
+      if (el.closest('[data-testid="news-title-input"]')) return false;
+      const label =
+        (el.getAttribute("placeholder") || "") +
+        (el.getAttribute("data-placeholder") || "") +
+        (el.getAttribute("aria-label") || "");
+      if (/标题/i.test(label)) return false;
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return rect.width > 150 && rect.height > 16 && style.display !== "none" && style.visibility !== "hidden";
+    });
+    return directCandidates.sort((a, b) => {
+      const ra = a.getBoundingClientRect();
+      const rb = b.getBoundingClientRect();
+      return rb.width * rb.height - ra.width * ra.height;
+    })[0] || null;
+  }
+
+  function findBaijiahaoTitleElement(bodyEditor) {
+    // 1) 百家号新版 Lexical 标题框（优先级最高，避免命中里面的隐藏 simulator textarea）
+    const lexicalTitle = document.querySelector(
+      '[data-testid="news-title-input"] [contenteditable="true"], [data-testid="news-title-input"] [data-lexical-editor="true"]'
+    );
+    if (lexicalTitle) return lexicalTitle;
+
+    const basic = findVisibleTitleElement();
+    if (basic) return basic;
+
+    // 2) 兜底：其他含 title 类名/ID 的可见输入元素（排除 simulator）
+    const classSelectors = [
+      '[class*="title" i] [contenteditable="true"]',
+      '[class*="title" i] textarea',
+      '[class*="title" i] input',
+      'textarea[class*="title" i]',
+      'input[class*="title" i]',
+      '[id*="title" i] textarea',
+      '[id*="title" i] input'
+    ];
+    const byClass = [...document.querySelectorAll(classSelectors.join(", "))].find((el) => {
+      if (/simulator/i.test(el.className || "")) return false;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width > 120 && r.height > 16 && s.display !== "none" && s.visibility !== "hidden";
+    });
+    if (byClass) return byClass;
+
+    // 3) 位置兜底：正文编辑器上方可见的第一个宽输入框
+    const bodyRect = bodyEditor?.ownerDocument === document
+      ? bodyEditor.getBoundingClientRect()
+      : [...document.querySelectorAll("iframe")].find((f) => {
+          try { return f.contentDocument?.body === bodyEditor; } catch { return false; }
+        })?.getBoundingClientRect();
+
+    const inputs = [...document.querySelectorAll('textarea, input[type="text"], input:not([type])')].filter((el) => {
+      if (/simulator/i.test(el.className || "")) return false;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      if (r.width <= 200 || r.height < 18 || r.height > 150) return false;
+      if (s.display === "none" || s.visibility === "hidden") return false;
+      return !bodyRect || r.top < bodyRect.top;
+    });
+    return inputs.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0] || null;
   }
 
   function getEditorText(editor) {
