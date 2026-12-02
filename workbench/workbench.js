@@ -32,12 +32,15 @@ PLATFORMS.forEach((p) => {
 
 // ---------- 草稿持久化（关闭 side panel 后重开可恢复） ----------
 const DRAFT_KEY = "draft";
+let saveDraftTimer = null;
 
 function getCheckedPlatformIds() {
   return [...platformsUl.querySelectorAll('input[type="checkbox"]:checked')].map((c) => c.value);
 }
 
 function saveDraft() {
+  clearTimeout(saveDraftTimer);
+  saveDraftTimer = null;
   chrome.storage.local
     .set({
       [DRAFT_KEY]: {
@@ -47,6 +50,11 @@ function saveDraft() {
       }
     })
     .catch(() => {});
+}
+
+function scheduleSaveDraft() {
+  clearTimeout(saveDraftTimer);
+  saveDraftTimer = setTimeout(saveDraft, 300);
 }
 
 async function restoreDraft() {
@@ -65,7 +73,7 @@ async function restoreDraft() {
 platformsUl.addEventListener("change", (e) => {
   if (e.target && e.target.matches('input[type="checkbox"]')) saveDraft();
 });
-titleInput.addEventListener("input", saveDraft);
+titleInput.addEventListener("input", scheduleSaveDraft);
 restoreDraft();
 
 // ---------- 进度通道（Port 长连接，断线自动重连） ----------
@@ -110,7 +118,7 @@ markdownInput.addEventListener("input", () => {
     const t = extractTitleFromMarkdown(markdownInput.value);
     if (t) titleInput.value = t;
   }
-  saveDraft();
+  scheduleSaveDraft();
 });
 
 // ---------- 发文 ----------
@@ -243,21 +251,4 @@ function setBusy(busy) {
   titleInput.disabled = busy;
   markdownInput.disabled = busy;
   platformsUl.querySelectorAll('input[type="checkbox"]').forEach((c) => (c.disabled = busy));
-}
-
-function extractTitleFromMarkdown(markdown) {
-  if (!markdown) return "";
-  const fmMatch = markdown.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
-  if (fmMatch) {
-    const titleLine = fmMatch[1].match(/^title\s*:\s*(.+)$/m);
-    if (titleLine) {
-      return titleLine[1].trim().replace(/^["']|["']$/g, "");
-    }
-  }
-  const body = fmMatch ? markdown.slice(fmMatch[0].length) : markdown;
-  const h1Match = body.match(/^\s*#\s+(.+)$/m);
-  if (h1Match) {
-    return h1Match[1].trim().replace(/\s+#+\s*$/, "");
-  }
-  return "";
 }

@@ -2,8 +2,8 @@
 // 生效范围：见 manifest.json content_scripts 第二条 matches
 
 (() => {
-  if (window.__dianji_platform_injected__) return;
-  window.__dianji_platform_injected__ = true;
+  if (window.__pomo_platform_injected__) return;
+  window.__pomo_platform_injected__ = true;
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === "PIPELINE_ERROR") {
@@ -33,11 +33,11 @@
 
   function showPipelineBanner(kind, titleText, detailText) {
     const isSuccess = kind === "success";
-    const existing = document.getElementById("dianji-pipeline-banner");
+    const existing = document.getElementById("pomo-pipeline-banner");
     if (existing) existing.remove();
 
     const banner = document.createElement("div");
-    banner.id = "dianji-pipeline-banner";
+    banner.id = "pomo-pipeline-banner";
     Object.assign(banner.style, {
       position: "fixed",
       top: "16px",
@@ -128,9 +128,8 @@
 
   // ==================== 粘贴分发入口 ====================
 
-  async function doPaste({ markdown, title, html }) {
-    // 工作台传入的标题优先，其次才从 Markdown 自动提取
-    const resolvedTitle = title || extractTitleFromMarkdown(markdown);
+  async function doPaste({ markdown, title, html, titleMaxLength }) {
+    const resolvedTitle = titleMaxLength && title ? title.slice(0, titleMaxLength) : title;
 
     switch (location.hostname) {
       case "mp.weixin.qq.com":
@@ -188,53 +187,14 @@
     }
 
     fillTitle(title);
-    editor.focus();
-
-    if (editor.tagName === "TEXTAREA") {
-      execCmd(document, "selectAll");
-      execCmd(document, "insertText", markdown);
-      if (!editor.value.trim()) {
-        setNativeValue(editor, markdown);
-      }
-      editor.dispatchEvent(new Event("change", { bubbles: true }));
-      return editor.value.trim()
-        ? { ok: true, method: "cnblogs-textarea" }
-        : { ok: false, error: "博客园 textarea 写入失败" };
-    }
-
-    if (editor.isContentEditable) {
-      execCmd(document, "selectAll");
-      execCmd(document, "insertText", markdown);
-      if (!editor.textContent.trim()) {
-        const dt = new DataTransfer();
-        dt.setData("text/plain", markdown);
-        editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
-      }
-      if (!editor.textContent.trim()) {
-        editor.textContent = markdown;
-        editor.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-      return editor.textContent.trim()
-        ? { ok: true, method: "cnblogs-contenteditable" }
-        : { ok: false, error: "博客园富文本编辑器写入失败" };
-    }
-
-    return { ok: false, error: "不支持的博客园编辑器类型: " + editor.tagName };
+    return pastePlainMarkdown(editor, markdown, "cnblogs", "博客园");
   }
 
   function findCnblogsEditor() {
-    const directCandidates = [
-      ...document.querySelectorAll(
-        "#md-editor, textarea[placeholder*='Markdown' i], textarea[formcontrolname='postBody'], .CodeMirror, .cm-content, [contenteditable=true], textarea"
-      )
-    ].filter((el) => {
-      if (el.id === "post-title" || isTitleElement(el)) return false;
-      return isVisibleElement(el, 150, 80);
-    });
-    if (directCandidates.length > 0) {
-      return sortByAreaDesc(directCandidates)[0];
-    }
-    return findSameOriginIframeBody(150, 80);
+    return findBestEditor(
+      "#md-editor, textarea[placeholder*='Markdown' i], textarea[formcontrolname='postBody'], .CodeMirror, .cm-content, [contenteditable=true], textarea",
+      { minWidth: 150, minHeight: 80, allowIframe: true, iframeMinHeight: 80, exclude: (el) => el.id === "post-title" }
+    );
   }
 
   async function doPasteCsdn({ markdown, title }) {
@@ -243,57 +203,15 @@
       return { ok: false, retry: true, error: "CSDN 编辑器尚未就绪" };
     }
 
-    // 标题：input，placeholder「请输入文章标题」，上限 100 字符
-    if (title) {
-      const titleEl = findVisibleTitleElement();
-      if (titleEl) fillTitleElement(titleEl, title.slice(0, 100));
-    }
-
-    editor.focus();
-
-    // CSDN 正文为 cledit 编辑器（contenteditable pre），Markdown 源码模式
-    if (editor.tagName === "TEXTAREA") {
-      execCmd(document, "selectAll");
-      execCmd(document, "insertText", markdown);
-      if (!editor.value.trim()) {
-        setNativeValue(editor, markdown);
-      }
-      editor.dispatchEvent(new Event("change", { bubbles: true }));
-      return editor.value.trim()
-        ? { ok: true, method: "csdn-textarea" }
-        : { ok: false, error: "CSDN textarea 写入失败" };
-    }
-
-    execCmd(document, "selectAll");
-    execCmd(document, "delete");
-    execCmd(document, "insertText", markdown);
-    if (!getEditorText(editor).trim()) {
-      const dt = new DataTransfer();
-      dt.setData("text/plain", markdown);
-      editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
-    }
-    if (!getEditorText(editor).trim()) {
-      editor.textContent = markdown;
-      editor.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-    return getEditorText(editor).trim()
-      ? { ok: true, method: "csdn-cledit" }
-      : { ok: false, error: "CSDN 正文写入失败" };
+    fillTitle(title);
+    return pastePlainMarkdown(editor, markdown, "csdn", "CSDN");
   }
 
   function findCsdnEditor() {
-    const directCandidates = [
-      ...document.querySelectorAll(
-        'pre[contenteditable="true"], .cledit-section, .editor [contenteditable="true"], [contenteditable="true"], textarea'
-      )
-    ].filter((el) => {
-      if (el.id === "article-title" || isTitleElement(el)) return false;
-      return isVisibleElement(el, 150, 80);
-    });
-    if (directCandidates.length > 0) {
-      return sortByAreaDesc(directCandidates)[0];
-    }
-    return findSameOriginIframeBody(150, 80);
+    return findBestEditor(
+      'pre[contenteditable="true"], .cledit-section, .editor [contenteditable="true"], [contenteditable="true"], textarea',
+      { minWidth: 150, minHeight: 80, allowIframe: true, iframeMinHeight: 80, exclude: (el) => el.id === "article-title" }
+    );
   }
 
   async function doPasteJuejin({ markdown, title }) {
@@ -331,12 +249,10 @@
   }
 
   function findJuejinEditor() {
-    const candidates = [
-      ...document.querySelectorAll(
-        ".bytemd-editor .CodeMirror, .bytemd-editor .cm-content, .CodeMirror, .cm-content, textarea"
-      )
-    ].filter((el) => !isTitleElement(el) && isVisibleElement(el, 150, 50));
-    return sortByAreaDesc(candidates)[0] || null;
+    return findBestEditor(
+      ".bytemd-editor .CodeMirror, .bytemd-editor .cm-content, .CodeMirror, .cm-content, textarea",
+      { minWidth: 150, minHeight: 50 }
+    );
   }
 
   async function doPasteZhihu({ markdown, title, html }) {
@@ -345,21 +261,15 @@
       return { ok: false, retry: true, error: "知乎编辑器尚未就绪" };
     }
 
-    if (title) {
-      const titleEl = findVisibleTitleElement();
-      if (titleEl) fillTitleElement(titleEl, title.slice(0, 100));
-    }
-
+    fillTitle(title);
     return pasteRichHtml(editor, { html, markdown, label: "zhihu", platformName: "知乎" });
   }
 
   function findZhihuEditor() {
-    const candidates = [
-      ...document.querySelectorAll(
-        '.public-DraftEditor-content, .ProseMirror, .DraftEditor-editorContainer [contenteditable], [contenteditable="true"], [contenteditable=""]'
-      )
-    ].filter((el) => !isTitleElement(el) && isVisibleElement(el, 150, 16));
-    return sortByAreaDesc(candidates)[0] || null;
+    return findBestEditor(
+      '.public-DraftEditor-content, .ProseMirror, .DraftEditor-editorContainer [contenteditable], [contenteditable="true"], [contenteditable=""]',
+      { minWidth: 150, minHeight: 16 }
+    );
   }
 
   async function doPasteSohu({ markdown, title, html }) {
@@ -373,15 +283,10 @@
   }
 
   function findSohuEditor() {
-    const directCandidates = [
-      ...document.querySelectorAll(
-        '.ProseMirror, .ql-editor, .w-e-text, .public-DraftEditor-content, [contenteditable="true"], [contenteditable=""]'
-      )
-    ].filter((el) => !isTitleElement(el) && isVisibleElement(el, 150, 16));
-    if (directCandidates.length > 0) {
-      return sortByAreaDesc(directCandidates)[0];
-    }
-    return findSameOriginIframeBody(150, 40);
+    return findBestEditor(
+      '.ProseMirror, .ql-editor, .w-e-text, .public-DraftEditor-content, [contenteditable="true"], [contenteditable=""]',
+      { minWidth: 150, minHeight: 16, allowIframe: true, iframeMinHeight: 40 }
+    );
   }
 
   async function doPasteToutiao({ markdown, title, html }) {
@@ -390,12 +295,7 @@
       return { ok: false, retry: true, error: "头条编辑器尚未就绪" };
     }
 
-    // 标题：textarea（placeholder「请输入文章标题(2~30个字)」），上限 30 字
-    if (title) {
-      const titleEl = findVisibleTitleElement();
-      if (titleEl) fillTitleElement(titleEl, title.slice(0, 30));
-    }
-
+    fillTitle(title);
     const result = await pasteRichHtml(editor, { html, markdown, label: "toutiao", platformName: "头条" });
     // 头条 Syllepsis(ProseMirror) 粘贴大段内容后会把插入片段置为选中态（蓝底全选），
     // 这里主动收起选区、让光标落在末尾，避免后续误输入替换整篇
@@ -404,16 +304,10 @@
   }
 
   function findToutiaoEditor() {
-    // 头条正文为 ProseMirror 富文本编辑器
-    const directCandidates = [
-      ...document.querySelectorAll(
-        '.ProseMirror, div[contenteditable="true"][data-placeholder], .editor-content[contenteditable="true"], [contenteditable="true"], [contenteditable=""]'
-      )
-    ].filter((el) => !isTitleElement(el) && isVisibleElement(el, 150, 16));
-    if (directCandidates.length > 0) {
-      return sortByAreaDesc(directCandidates)[0];
-    }
-    return findSameOriginIframeBody(150, 40);
+    return findBestEditor(
+      '.ProseMirror, div[contenteditable="true"][data-placeholder], .editor-content[contenteditable="true"], [contenteditable="true"], [contenteditable=""]',
+      { minWidth: 150, minHeight: 16, allowIframe: true, iframeMinHeight: 40 }
+    );
   }
 
   async function doPasteDouyin({ markdown, title, html }) {
@@ -422,12 +316,7 @@
       return { ok: false, retry: true, error: "抖音编辑器尚未就绪" };
     }
 
-    // 标题：input，上限 30 字
-    if (title) {
-      const titleEl = findVisibleTitleElement();
-      if (titleEl) fillTitleElement(titleEl, title.slice(0, 30));
-    }
-
+    fillTitle(title);
     const result = await pasteRichHtml(editor, { html, markdown, label: "douyin", platformName: "抖音" });
     // 抖音正文同为字节系富文本编辑器，粘贴后可能自带选中态，统一收起为末尾光标
     collapseSelectionToEnd(editor);
@@ -435,16 +324,10 @@
   }
 
   function findDouyinEditor() {
-    // 抖音文章正文：字节自研富文本编辑器（editor-kit / ProseMirror 系）
-    const directCandidates = [
-      ...document.querySelectorAll(
-        '.ProseMirror, .editor-kit-outer-container [contenteditable="true"], .outerdocbody [contenteditable="true"], div[contenteditable="true"], [contenteditable="true"], [contenteditable=""]'
-      )
-    ].filter((el) => !isTitleElement(el) && isVisibleElement(el, 150, 16));
-    if (directCandidates.length > 0) {
-      return sortByAreaDesc(directCandidates)[0];
-    }
-    return findSameOriginIframeBody(150, 40);
+    return findBestEditor(
+      '.ProseMirror, .editor-kit-outer-container [contenteditable="true"], .outerdocbody [contenteditable="true"], div[contenteditable="true"], [contenteditable="true"], [contenteditable=""]',
+      { minWidth: 150, minHeight: 16, allowIframe: true, iframeMinHeight: 40 }
+    );
   }
 
   async function doPasteBaijiahao({ markdown, title, html }) {
@@ -456,14 +339,13 @@
     if (title) {
       const titleEl = findBaijiahaoTitleElement(editor);
       if (titleEl) {
-        const short = title.slice(0, 64);
         if (titleEl.tagName === "TEXTAREA" || titleEl.tagName === "INPUT") {
-          fillTitleElement(titleEl, short);
+          fillTitleElement(titleEl, title);
         } else {
-          await fillLexicalTitle(titleEl, short);
+          await fillLexicalTitle(titleEl, title);
         }
       } else {
-        console.warn("[dianji] 未找到百家号标题输入框");
+        console.warn("[pomo] 未找到百家号标题输入框");
       }
     }
 
@@ -471,16 +353,17 @@
   }
 
   function findBaijiahaoEditor() {
-    const iframeBody = findSameOriginIframeBody(150, 40);
-    if (iframeBody) return iframeBody;
-
-    const directCandidates = [
-      ...document.querySelectorAll('.ProseMirror, .ql-editor, [contenteditable="true"], [contenteditable=""]')
-    ].filter((el) => {
-      if (el.closest('[data-testid="news-title-input"]') || isTitleElement(el)) return false;
-      return isVisibleElement(el, 150, 16);
-    });
-    return sortByAreaDesc(directCandidates)[0] || null;
+    return findBestEditor(
+      '.ProseMirror, .ql-editor, [contenteditable="true"], [contenteditable=""]',
+      {
+        minWidth: 150,
+        minHeight: 16,
+        allowIframe: true,
+        iframeFirst: true,
+        iframeMinHeight: 40,
+        exclude: (el) => Boolean(el.closest('[data-testid="news-title-input"]'))
+      }
+    );
   }
 
   function findBaijiahaoTitleElement(bodyEditor) {
@@ -542,7 +425,7 @@
       if (!titleEl) {
         return { ok: false, retry: true, error: "公众号标题输入框尚未就绪" };
       }
-      fillTitleElement(titleEl, title.slice(0, 64));
+      fillTitleElement(titleEl, title);
       titleFilled = getEditorText(titleEl).trim().length > 0;
     }
 
@@ -587,7 +470,43 @@
     return sortByAreaDesc(nodes)[0] || null;
   }
 
-  // ==================== 公共富文本粘贴引擎 ====================
+  // ==================== 公共粘贴引擎 ====================
+
+  function pastePlainMarkdown(editor, markdown, label, platformName) {
+    editor.focus();
+
+    if (editor.tagName === "TEXTAREA") {
+      execCmd(document, "selectAll");
+      execCmd(document, "insertText", markdown);
+      if (!editor.value.trim()) {
+        setNativeValue(editor, markdown);
+      }
+      editor.dispatchEvent(new Event("change", { bubbles: true }));
+      return editor.value.trim()
+        ? { ok: true, method: `${label}-textarea` }
+        : { ok: false, error: `${platformName} textarea 写入失败` };
+    }
+
+    if (editor.isContentEditable) {
+      execCmd(document, "selectAll");
+      execCmd(document, "delete");
+      execCmd(document, "insertText", markdown);
+      if (!getEditorText(editor).trim()) {
+        const dt = new DataTransfer();
+        dt.setData("text/plain", markdown);
+        editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      }
+      if (!getEditorText(editor).trim()) {
+        editor.textContent = markdown;
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      return getEditorText(editor).trim()
+        ? { ok: true, method: `${label}-contenteditable` }
+        : { ok: false, error: `${platformName}正文写入失败` };
+    }
+
+    return { ok: false, error: `不支持的${platformName}编辑器类型: ${editor.tagName}` };
+  }
 
   async function pasteRichHtml(editor, { html, markdown, label, platformName }) {
     const doc = editor.ownerDocument || document;
@@ -617,11 +536,11 @@
         const nativeOk = execCmd(doc, "paste");
         await sleep(600);
         if (nativeOk || getEditorText(editor).trim()) {
-          console.log(`[dianji] ${platformName}通过原生剪贴板 paste 写入成功, nativeOk=`, nativeOk);
+          console.log(`[pomo] ${platformName}通过原生剪贴板 paste 写入成功, nativeOk=`, nativeOk);
           return { ok: true, method: `${label}-native-paste` };
         }
       } catch (err) {
-        console.warn(`[dianji] ${platformName}原生剪贴板 paste 失败，尝试合成事件兜底:`, err);
+        console.warn(`[pomo] ${platformName}原生剪贴板 paste 失败，尝试合成事件兜底:`, err);
       }
 
       // 2) 合成 ClipboardEvent("paste")
@@ -633,7 +552,7 @@
       editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
       await sleep(600);
       if (getEditorText(editor).trim()) {
-        console.log(`[dianji] ${platformName}通过 paste-event 写入成功`);
+        console.log(`[pomo] ${platformName}通过 paste-event 写入成功`);
         return { ok: true, method: `${label}-paste-event` };
       }
 
@@ -641,7 +560,7 @@
       execCmd(doc, "insertHTML", html);
       await sleep(300);
       if (getEditorText(editor).trim()) {
-        console.log(`[dianji] ${platformName}通过 execCommand insertHTML 写入成功`);
+        console.log(`[pomo] ${platformName}通过 execCommand insertHTML 写入成功`);
         return { ok: true, method: `${label}-execCommand-insertHTML` };
       }
 
@@ -691,7 +610,7 @@
         })
       );
     } catch (err) {
-      console.warn("[dianji] 收起选区失败:", err);
+      console.warn("[pomo] 收起选区失败:", err);
     }
   }
 
@@ -725,21 +644,23 @@
     }
   }
 
-  function extractTitleFromMarkdown(markdown) {
-    if (!markdown) return "";
-    const fmMatch = markdown.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
-    if (fmMatch) {
-      const titleLine = fmMatch[1].match(/^title\s*:\s*(.+)$/m);
-      if (titleLine) {
-        return titleLine[1].trim().replace(/^["']|["']$/g, "");
-      }
+  function findBestEditor(
+    selectors,
+    { minWidth = 150, minHeight = 16, allowIframe = false, iframeFirst = false, iframeMinHeight = 40, exclude = null } = {}
+  ) {
+    if (allowIframe && iframeFirst) {
+      const iframeBody = findSameOriginIframeBody(minWidth, iframeMinHeight);
+      if (iframeBody) return iframeBody;
     }
-    const body = fmMatch ? markdown.slice(fmMatch[0].length) : markdown;
-    const h1Match = body.match(/^\s*#\s+(.+)$/m);
-    if (h1Match) {
-      return h1Match[1].trim().replace(/\s+#+\s*$/, "");
+    const candidates = [...document.querySelectorAll(selectors)].filter((el) => {
+      if (isTitleElement(el)) return false;
+      if (exclude && exclude(el)) return false;
+      return isVisibleElement(el, minWidth, minHeight);
+    });
+    if (candidates.length > 0) {
+      return sortByAreaDesc(candidates)[0];
     }
-    return "";
+    return allowIframe && !iframeFirst ? findSameOriginIframeBody(minWidth, iframeMinHeight) : null;
   }
 
   function findVisibleTitleElement() {

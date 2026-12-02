@@ -58,7 +58,7 @@
     }
   ],
   "action": {
-    "default_title": "发布流水线"
+    "default_title": "泼墨"
   },
   "side_panel": {
     "default_path": "workbench/workbench.html"

@@ -12,6 +12,7 @@ const WEMD = {
 //   url:              发布/新建文章页面入口
 //   matchUrl:         判断 tab 加载完成与发文页 URL 校验的匹配串
 //   supportsMarkdown: true 直接粘贴 Markdown，false 使用 WeMD 内联样式 HTML
+//   titleMaxLength:   标题最大长度限制（未设置时不截断）
 //   enabled:          是否参与本次流水线
 const PLATFORMS = [
   {
@@ -28,6 +29,7 @@ const PLATFORMS = [
     url: "https://zhuanlan.zhihu.com/write",
     matchUrl: "https://zhuanlan.zhihu.com/write*",
     supportsMarkdown: false,
+    titleMaxLength: 100,
     enabled: true
   },
   {
@@ -44,6 +46,7 @@ const PLATFORMS = [
     url: "https://editor.csdn.net/md/",
     matchUrl: "https://editor.csdn.net/md*",
     supportsMarkdown: true,
+    titleMaxLength: 100,
     enabled: true
   },
   {
@@ -60,6 +63,7 @@ const PLATFORMS = [
     url: "https://baijiahao.baidu.com/builder/rc/edit?type=news",
     matchUrl: "https://baijiahao.baidu.com/builder/rc/edit*",
     supportsMarkdown: false,
+    titleMaxLength: 64,
     enabled: true
   },
   {
@@ -68,6 +72,7 @@ const PLATFORMS = [
     url: "https://mp.toutiao.com/profile_v4/graphic/publish",
     matchUrl: "https://mp.toutiao.com/profile_v4/graphic/publish*",
     supportsMarkdown: false,
+    titleMaxLength: 30,
     enabled: true
   },
   {
@@ -76,6 +81,7 @@ const PLATFORMS = [
     url: "https://creator.douyin.com/creator-micro/content/post/article",
     matchUrl: "https://creator.douyin.com/creator-micro/content/post/article*",
     supportsMarkdown: false,
+    titleMaxLength: 30,
     enabled: true
   },
   {
@@ -84,6 +90,7 @@ const PLATFORMS = [
     url: "https://mp.weixin.qq.com/",
     matchUrl: "https://mp.weixin.qq.com/*",
     supportsMarkdown: false,
+    titleMaxLength: 64,
     enabled: true
   }
 ];
@@ -96,3 +103,21 @@ const TIMING = {
   betweenTabsDelay: 500,
   actionStepDelay: 100
 };
+
+// 从 Markdown 提取标题：优先 YAML frontmatter 的 title，其次正文第一个一级标题
+function extractTitleFromMarkdown(markdown) {
+  if (!markdown) return "";
+  const fmMatch = markdown.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
+  if (fmMatch) {
+    const titleLine = fmMatch[1].match(/^title\s*:\s*(.+)$/m);
+    if (titleLine) {
+      return titleLine[1].trim().replace(/^["']|["']$/g, "");
+    }
+  }
+  const body = fmMatch ? markdown.slice(fmMatch[0].length) : markdown;
+  const h1Match = body.match(/^\s*#\s+(.+)$/m);
+  if (h1Match) {
+    return h1Match[1].trim().replace(/\s+#+\s*$/, "");
+  }
+  return "";
+}

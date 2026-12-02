@@ -58,6 +58,7 @@ async function runPipeline(args) {
 }
 
 async function runPipelineInner({ markdown, title, platformIds }) {
+  const resolvedTitle = title || extractTitleFromMarkdown(markdown);
   const enabled =
     platformIds && platformIds.length > 0
       ? PLATFORMS.filter((p) => platformIds.includes(p.id))
@@ -129,7 +130,8 @@ async function runPipelineInner({ markdown, title, platformIds }) {
         resp = await chrome.tabs.sendMessage(tab.id, {
           type: "PIPELINE_PASTE",
           markdown,
-          title,
+          title: resolvedTitle,
+          titleMaxLength: platform.titleMaxLength,
           html: pasteHtml
         }).catch((err) => ({ ok: false, retry: true, error: String(err) }));
         if (!resp?.retry) break;
@@ -207,10 +209,10 @@ async function injectPageBanner(tabId, { kind, msgType, payload, titleText, deta
     await chrome.scripting.executeScript({
       target: { tabId },
       func: (isSuccess, headText, bodyText) => {
-        const existing = document.getElementById("dianji-pipeline-banner");
+        const existing = document.getElementById("pomo-pipeline-banner");
         if (existing) existing.remove();
         const banner = document.createElement("div");
-        banner.id = "dianji-pipeline-banner";
+        banner.id = "pomo-pipeline-banner";
         Object.assign(banner.style, {
           position: "fixed",
           top: "16px",
