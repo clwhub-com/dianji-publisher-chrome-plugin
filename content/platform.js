@@ -146,6 +146,8 @@
         return doPasteBaijiahao({ markdown, title: resolvedTitle, html });
       case "mp.toutiao.com":
         return doPasteToutiao({ markdown, title: resolvedTitle, html });
+      case "creator.douyin.com":
+        return doPasteDouyin({ markdown, title: resolvedTitle, html });
       default:
         return doPasteGeneric({ markdown, title: resolvedTitle });
     }
@@ -344,6 +346,37 @@
     const directCandidates = [
       ...document.querySelectorAll(
         '.ProseMirror, div[contenteditable="true"][data-placeholder], .editor-content[contenteditable="true"], [contenteditable="true"], [contenteditable=""]'
+      )
+    ].filter((el) => !isTitleElement(el) && isVisibleElement(el, 150, 16));
+    if (directCandidates.length > 0) {
+      return sortByAreaDesc(directCandidates)[0];
+    }
+    return findSameOriginIframeBody(150, 40);
+  }
+
+  async function doPasteDouyin({ markdown, title, html }) {
+    const editor = findDouyinEditor();
+    if (!editor) {
+      return { ok: false, retry: true, error: "抖音编辑器尚未就绪" };
+    }
+
+    // 标题：input，上限 30 字
+    if (title) {
+      const titleEl = findVisibleTitleElement();
+      if (titleEl) fillTitleElement(titleEl, title.slice(0, 30));
+    }
+
+    const result = await pasteRichHtml(editor, { html, markdown, label: "douyin", platformName: "抖音" });
+    // 抖音正文同为字节系富文本编辑器，粘贴后可能自带选中态，统一收起为末尾光标
+    collapseSelectionToEnd(editor);
+    return result;
+  }
+
+  function findDouyinEditor() {
+    // 抖音文章正文：字节自研富文本编辑器（editor-kit / ProseMirror 系）
+    const directCandidates = [
+      ...document.querySelectorAll(
+        '.ProseMirror, .editor-kit-outer-container [contenteditable="true"], .outerdocbody [contenteditable="true"], div[contenteditable="true"], [contenteditable="true"], [contenteditable=""]'
       )
     ].filter((el) => !isTitleElement(el) && isVisibleElement(el, 150, 16));
     if (directCandidates.length > 0) {

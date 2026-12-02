@@ -63,6 +63,14 @@ const PLATFORMS = [
     enabled: true
   },
   {
+    id: "douyin",
+    name: "抖音",
+    url: "https://creator.douyin.com/creator-micro/content/post/article",
+    matchUrl: "https://creator.douyin.com/creator-micro/content/post/article*",
+    supportsMarkdown: false,
+    enabled: true
+  },
+  {
     id: "wechat",
     name: "微信公众号",
     url: "https://mp.weixin.qq.com/",
