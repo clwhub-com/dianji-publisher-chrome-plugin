@@ -144,6 +144,8 @@
         return doPasteSohu({ markdown, title: resolvedTitle, html });
       case "baijiahao.baidu.com":
         return doPasteBaijiahao({ markdown, title: resolvedTitle, html });
+      case "mp.toutiao.com":
+        return doPasteToutiao({ markdown, title: resolvedTitle, html });
       default:
         return doPasteGeneric({ markdown, title: resolvedTitle });
     }
@@ -310,6 +312,38 @@
     const directCandidates = [
       ...document.querySelectorAll(
         '.ProseMirror, .ql-editor, .w-e-text, .public-DraftEditor-content, [contenteditable="true"], [contenteditable=""]'
+      )
+    ].filter((el) => !isTitleElement(el) && isVisibleElement(el, 150, 16));
+    if (directCandidates.length > 0) {
+      return sortByAreaDesc(directCandidates)[0];
+    }
+    return findSameOriginIframeBody(150, 40);
+  }
+
+  async function doPasteToutiao({ markdown, title, html }) {
+    const editor = findToutiaoEditor();
+    if (!editor) {
+      return { ok: false, retry: true, error: "头条编辑器尚未就绪" };
+    }
+
+    // 标题：textarea（placeholder「请输入文章标题(2~30个字)」），上限 30 字
+    if (title) {
+      const titleEl = findVisibleTitleElement();
+      if (titleEl) fillTitleElement(titleEl, title.slice(0, 30));
+    }
+
+    const result = await pasteRichHtml(editor, { html, markdown, label: "toutiao", platformName: "头条" });
+    // 头条 Syllepsis(ProseMirror) 粘贴大段内容后会把插入片段置为选中态（蓝底全选），
+    // 这里主动收起选区、让光标落在末尾，避免后续误输入替换整篇
+    collapseSelectionToEnd(editor);
+    return result;
+  }
+
+  function findToutiaoEditor() {
+    // 头条正文为 ProseMirror 富文本编辑器
+    const directCandidates = [
+      ...document.querySelectorAll(
+        '.ProseMirror, div[contenteditable="true"][data-placeholder], .editor-content[contenteditable="true"], [contenteditable="true"], [contenteditable=""]'
       )
     ].filter((el) => !isTitleElement(el) && isVisibleElement(el, 150, 16));
     if (directCandidates.length > 0) {
@@ -535,6 +569,35 @@
     return getEditorText(editor).trim()
       ? { ok: true, method: `${label}-plain` }
       : { ok: false, error: `${platformName}正文写入失败` };
+  }
+
+  function collapseSelectionToEnd(editor) {
+    // 头条 Syllepsis(ProseMirror) 粘贴后自带全选选中态，这里把它收起为末尾光标
+    try {
+      const doc = editor.ownerDocument || document;
+      editor.focus();
+      const sel = doc.getSelection();
+      if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+        const range = sel.getRangeAt(0);
+        const end = doc.createRange();
+        end.setStart(range.endContainer, range.endOffset);
+        end.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(end);
+      }
+      // 再派发一次右方向键，让 ProseMirror 内部 selection 同步为末尾光标
+      editor.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowRight",
+          code: "ArrowRight",
+          keyCode: 39,
+          bubbles: true,
+          cancelable: true
+        })
+      );
+    } catch (err) {
+      console.warn("[dianji] 收起选区失败:", err);
+    }
   }
 
   // ==================== 标题与通用 DOM 工具 ====================

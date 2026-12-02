@@ -21,6 +21,7 @@
     "https://mp.sohu.com/*",
     "https://baijiahao.baidu.com/*",
     "https://passport.baidu.com/*",
+    "https://mp.toutiao.com/*",
     "https://mp.weixin.qq.com/*"
   ],
   "background": {
@@ -33,7 +34,7 @@
       "run_at": "document_idle"
     },
     {
-      "matches": ["https://edit.wemd.app/*", "https://juejin.cn/*", "https://zhuanlan.zhihu.com/*", "https://www.cnblogs.com/*", "https://i.cnblogs.com/*", "https://mp.sohu.com/*", "https://baijiahao.baidu.com/*", "https://mp.weixin.qq.com/*"],
+      "matches": ["https://edit.wemd.app/*", "https://juejin.cn/*", "https://zhuanlan.zhihu.com/*", "https://www.cnblogs.com/*", "https://i.cnblogs.com/*", "https://mp.sohu.com/*", "https://baijiahao.baidu.com/*", "https://mp.toutiao.com/*", "https://mp.weixin.qq.com/*"],
       "js": ["content/platform.js"],
       "run_at": "document_idle"
     }

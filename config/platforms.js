@@ -55,6 +55,14 @@ const PLATFORMS = [
     enabled: true
   },
   {
+    id: "toutiao",
+    name: "头条",
+    url: "https://mp.toutiao.com/profile_v4/graphic/publish",
+    matchUrl: "https://mp.toutiao.com/profile_v4/graphic/publish*",
+    supportsMarkdown: false,
+    enabled: true
+  },
+  {
     id: "wechat",
     name: "微信公众号",
     url: "https://mp.weixin.qq.com/",

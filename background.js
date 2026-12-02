@@ -284,8 +284,7 @@ async function openPlatformTab(platform, onTabRef) {
     await navigateAndWait(t.id, { active: true, url: platform.url }, platform);
     return t;
   }
-  const active = platform.id === "wechat";
-  const tab = await chrome.tabs.create({ url: platform.url, active });
+  const tab = await chrome.tabs.create({ url: platform.url, active: true });
   onTabRef?.(tab.id);
   await waitForTabComplete(tab.id, platform);
   return tab;
