@@ -2,7 +2,20 @@
 // 生效范围：见 manifest.json content_scripts 第二条 matches
 
 (() => {
+  if (window.__dianji_platform_injected__) return;
+  window.__dianji_platform_injected__ = true;
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (msg.type === "PIPELINE_ERROR") {
+      showPipelineBanner("error", msg.platform, msg.error);
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (msg.type === "PIPELINE_SUCCESS") {
+      showPipelineBanner("success", msg.platforms, msg.message);
+      sendResponse({ ok: true });
+      return false;
+    }
     if (msg.type === "WEMD_FILL") {
       doFillWemd(msg)
         .then((r) => sendResponse(r))
@@ -15,6 +28,58 @@
       .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true; // 异步 sendResponse
   });
+
+  function showPipelineBanner(kind, titleText, detailText) {
+    const isSuccess = kind === "success";
+    const existing = document.getElementById("dianji-pipeline-banner");
+    if (existing) existing.remove();
+
+    const banner = document.createElement("div");
+    banner.id = "dianji-pipeline-banner";
+    Object.assign(banner.style, {
+      position: "fixed",
+      top: "16px",
+      right: "16px",
+      zIndex: "2147483647",
+      maxWidth: "420px",
+      padding: "12px 16px",
+      borderRadius: "10px",
+      background: isSuccess ? "#dcfce7" : "#fee2e2",
+      border: isSuccess ? "1px solid #22c55e" : "1px solid #ef4444",
+      color: isSuccess ? "#166534" : "#991b1b",
+      fontSize: "13px",
+      lineHeight: "1.5",
+      fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif',
+      boxShadow: "0 6px 20px rgba(0, 0, 0, 0.18)"
+    });
+
+    const header = document.createElement("div");
+    Object.assign(header.style, {
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "center",
+      fontWeight: "600",
+      marginBottom: "4px"
+    });
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = isSuccess
+      ? `✅ ${titleText || "全部平台"} 粘贴成功`
+      : `❌ ${titleText || "发布流水线"} 加载/发布失败`;
+    const closeBtn = document.createElement("span");
+    closeBtn.textContent = "✕";
+    Object.assign(closeBtn.style, { cursor: "pointer", marginLeft: "12px", fontWeight: "700" });
+    closeBtn.addEventListener("click", () => banner.remove());
+    header.appendChild(titleSpan);
+    header.appendChild(closeBtn);
+
+    const body = document.createElement("div");
+    body.style.wordBreak = "break-all";
+    body.textContent = detailText || (isSuccess ? "所有已启用平台均已完成标题与正文粘贴。" : "未知错误");
+
+    banner.appendChild(header);
+    banner.appendChild(body);
+    (document.body || document.documentElement).appendChild(banner);
+  }
 
   // ==================== WeMD 排版预处理 ====================
   // 流程：清空编辑器旧内容 -> 填入 markdown -> 点「复制到公众号」-> 读回剪贴板里的富文本 HTML
@@ -69,30 +134,317 @@
   }
 
   async function doPaste({ markdown, title, html }) {
+    const resolvedTitle = extractTitleFromMarkdown(markdown) || title;
+
     // 微信公众号特殊处理：两段式（首页取 token 跳转 -> 编辑页穿透 iframe 粘贴）
     if (location.hostname === "mp.weixin.qq.com") {
-      return doPasteWechat({ markdown, title, html });
+      return doPasteWechat({ markdown, title: resolvedTitle, html });
+    }
+
+    // 博客园特殊处理：Angular SPA 需等编辑器渲染，且多为 textarea/CodeMirror，合成 paste 不会自动写值
+    if (location.hostname === "i.cnblogs.com") {
+      return doPasteCnblogs({ markdown, title: resolvedTitle });
+    }
+
+    // 知乎专栏特殊处理：Draft.js / ProseMirror 异步挂载，优先粘贴富文本 HTML
+    if (location.hostname === "zhuanlan.zhihu.com") {
+      return doPasteZhihu({ markdown, title: resolvedTitle, html });
+    }
+
+    // 掘金特殊处理：ByteMD (CodeMirror 5/6) 异步挂载，支持 Markdown
+    if (location.hostname === "juejin.cn") {
+      return doPasteJuejin({ markdown, title: resolvedTitle });
     }
 
     // TODO: 从 config/platforms.js 把各平台 editorSelector 固化到这里，
     //       或改为 background 动态注入时带上 selector。先做通用兜底。
     const editor = findEditor();
     if (!editor) {
-      return { ok: false, error: "未找到编辑器元素" };
+      return { ok: false, retry: true, error: "未找到编辑器元素" };
     }
+
+    // 先填标题，再聚焦正文编辑器，避免填标题抢走焦点
+    fillTitle(resolvedTitle);
 
     editor.focus();
 
-    // 如果是标题类输入框，先填标题（TODO: 各平台选择器）
-    fillTitle(title);
+    // 方案 1：对于非 textarea/input 的富文本编辑器，先尝试 ClipboardEvent paste 并校验内容是否写入
+    if (editor.tagName !== "TEXTAREA" && editor.tagName !== "INPUT") {
+      const pasted = dispatchPasteEvent(editor, markdown);
+      if (pasted && getEditorText(editor).trim().length > 0) {
+        return { ok: true, method: "paste-event" };
+      }
+    }
 
-    // 方案 1：优先构造 ClipboardEvent paste 注入（对 React 受控编辑器较友好）
-    const pasted = dispatchPasteEvent(editor, markdown);
-    if (pasted) return { ok: true, method: "paste-event" };
-
-    // 方案 2：execCommand insertText（对 textarea/contenteditable 通用）
+    // 方案 2：execCommand insertText / CodeMirror.setValue / native value setter
     const ok = insertTextFallback(editor, markdown);
     return ok ? { ok: true, method: "insertText" } : { ok: false, error: "粘贴失败" };
+  }
+
+  // ==================== 博客园 ====================
+
+  async function doPasteCnblogs({ markdown, title }) {
+    // 先找正文编辑器（排除标题输入框）；Angular 页面加载完后编辑器可能还在异步挂载，未就绪时重试
+    const editor = findCnblogsEditor();
+    if (!editor) {
+      return { ok: false, retry: true, error: "博客园编辑器尚未就绪" };
+    }
+
+    // 先填标题
+    fillTitle(title);
+
+    // 再聚焦正文并写入 Markdown
+    editor.focus();
+
+    if (editor.tagName === "TEXTAREA") {
+      document.execCommand("selectAll", false, null);
+      document.execCommand("insertText", false, markdown);
+      if (!editor.value.trim()) {
+        setNativeValue(editor, markdown);
+      }
+      editor.dispatchEvent(new Event("change", { bubbles: true }));
+      return editor.value.trim()
+        ? { ok: true, method: "cnblogs-textarea" }
+        : { ok: false, error: "博客园 textarea 写入失败" };
+    }
+
+    if (editor.classList.contains("CodeMirror") && editor.CodeMirror) {
+      editor.CodeMirror.setValue(markdown);
+      return { ok: true, method: "cnblogs-codemirror" };
+    }
+
+    if (editor.isContentEditable) {
+      document.execCommand("selectAll", false, null);
+      document.execCommand("insertText", false, markdown);
+      if (!editor.textContent.trim()) {
+        const dt = new DataTransfer();
+        dt.setData("text/plain", markdown);
+        editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      }
+      if (!editor.textContent.trim()) {
+        editor.textContent = markdown;
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      return editor.textContent.trim()
+        ? { ok: true, method: "cnblogs-contenteditable" }
+        : { ok: false, error: "博客园富文本编辑器写入失败" };
+    }
+
+    return { ok: false, error: "不支持的博客园编辑器类型: " + editor.tagName };
+  }
+
+  function findCnblogsEditor() {
+    // 1) 常见的 Markdown 编辑器（textarea / CodeMirror / CM6）
+    const directCandidates = [
+      ...document.querySelectorAll(
+        "#md-editor, textarea[placeholder*='Markdown' i], textarea[formcontrolname='postBody'], .CodeMirror, .cm-content, [contenteditable=true], textarea"
+      )
+    ].filter((el) => {
+      if (el.id === "post-title") return false;
+      if (/标题/i.test(el.getAttribute("placeholder") || "")) return false;
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return rect.width > 150 && rect.height > 80 && style.display !== "none" && style.visibility !== "hidden";
+    });
+    if (directCandidates.length > 0) {
+      // 优先选择面积最大的编辑器元素
+      return directCandidates.sort((a, b) => {
+        const ra = a.getBoundingClientRect();
+        const rb = b.getBoundingClientRect();
+        return rb.width * rb.height - ra.width * ra.height;
+      })[0];
+    }
+
+    // 2) 兜底：TinyMCE 等同源 iframe 编辑器
+    const iframe = [...document.querySelectorAll("iframe")].find((f) => {
+      try {
+        const b = f.contentDocument?.body;
+        const rect = f.getBoundingClientRect();
+        return b && b.isContentEditable && rect.width > 150 && rect.height > 80;
+      } catch {
+        return false;
+      }
+    });
+    return iframe?.contentDocument?.body || null;
+  }
+
+  // ==================== 知乎专栏 ====================
+
+  async function doPasteZhihu({ markdown, title, html }) {
+    const editor = findZhihuEditor();
+    if (!editor) {
+      return { ok: false, retry: true, error: "知乎编辑器尚未就绪" };
+    }
+
+    // 先填标题（知乎标题上限 100 字）
+    if (title) {
+      const titleEl = findVisibleTitleElement();
+      if (titleEl) {
+        fillTitleElement(titleEl, title.slice(0, 100));
+      }
+    }
+
+    editor.focus();
+    await sleep(100);
+    if (getEditorText(editor).trim()) {
+      document.execCommand("selectAll", false, null);
+      document.execCommand("delete", false, null);
+      await sleep(50);
+    }
+
+    if (html) {
+      const tmp = document.createElement("div");
+      tmp.innerHTML = html;
+      const plainText = tmp.textContent || "";
+
+      // 优先走真实系统剪贴板 + 原生 execCommand("paste")，与手动 Cmd+V 行为完全一致
+      try {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([html], { type: "text/html" }),
+            "text/plain": new Blob([plainText], { type: "text/plain" })
+          })
+        ]);
+        editor.focus();
+        await sleep(80);
+        const nativeOk = document.execCommand("paste");
+        await sleep(600);
+        if (nativeOk || getEditorText(editor).trim()) {
+          console.log("[dianji] 知乎通过原生剪贴板 paste 写入成功, nativeOk=", nativeOk);
+          return { ok: true, method: "zhihu-native-paste" };
+        }
+      } catch (err) {
+        console.warn("[dianji] 知乎原生剪贴板 paste 失败，尝试合成事件兜底:", err);
+      }
+
+      const dt = new DataTransfer();
+      dt.setData("text/html", html);
+      dt.setData("text/plain", plainText);
+
+      editor.focus();
+      await sleep(80);
+      editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      await sleep(800);
+
+      if (getEditorText(editor).trim()) {
+        console.log("[dianji] 知乎通过 paste-event 写入成功");
+        return { ok: true, method: "zhihu-paste-event" };
+      }
+
+      document.execCommand("insertHTML", false, html);
+      await sleep(300);
+      if (getEditorText(editor).trim()) {
+        console.log("[dianji] 知乎通过 execCommand insertHTML 写入成功");
+        return { ok: true, method: "zhihu-execCommand-insertHTML" };
+      }
+
+      editor.innerHTML = html;
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      console.log("[dianji] 知乎通过 innerHTML 兜底写入");
+      return getEditorText(editor).trim()
+        ? { ok: true, method: "zhihu-innerHTML" }
+        : { ok: false, error: "知乎富文本 HTML 写入失败" };
+    }
+
+    const dt = new DataTransfer();
+    dt.setData("text/plain", markdown);
+    editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    await sleep(150);
+
+    if (!getEditorText(editor).trim()) {
+      document.execCommand("insertText", false, markdown);
+    }
+    return getEditorText(editor).trim()
+      ? { ok: true, method: "zhihu-plain" }
+      : { ok: false, error: "知乎正文写入失败" };
+  }
+
+  function findZhihuEditor() {
+    const candidates = [
+      ...document.querySelectorAll(
+        '.public-DraftEditor-content, .ProseMirror, .DraftEditor-editorContainer [contenteditable], [contenteditable="true"], [contenteditable=""]'
+      )
+    ].filter((el) => {
+      const label =
+        (el.getAttribute("placeholder") || "") +
+        (el.getAttribute("data-placeholder") || "") +
+        (el.getAttribute("aria-label") || "");
+      if (/标题/i.test(label)) return false;
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      // 空编辑器时 Draft.js / ProseMirror 自身高度往往只有单行（约 20~40px），不能卡 > 80px
+      return rect.width > 150 && rect.height > 16 && style.display !== "none" && style.visibility !== "hidden";
+    });
+    return candidates.sort((a, b) => {
+      const ra = a.getBoundingClientRect();
+      const rb = b.getBoundingClientRect();
+      return rb.width * rb.height - ra.width * ra.height;
+    })[0] || null;
+  }
+
+  // ==================== 掘金 ====================
+
+  async function doPasteJuejin({ markdown, title }) {
+    const editor = findJuejinEditor();
+    if (!editor) {
+      return { ok: false, retry: true, error: "掘金编辑器尚未就绪" };
+    }
+
+    fillTitle(title);
+
+    // CodeMirror 5 的实际输入载体是内部的 textarea 或 .CodeMirror-code[contenteditable]
+    const target =
+      editor.classList.contains("CodeMirror")
+        ? editor.querySelector("textarea, .CodeMirror-code[contenteditable=true]") || editor
+        : editor;
+
+    target.focus();
+    document.execCommand("selectAll", false, null);
+    document.execCommand("delete", false, null);
+
+    const dt = new DataTransfer();
+    dt.setData("text/plain", markdown);
+    target.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    await sleep(150);
+
+    const currentText = (editor.innerText || editor.textContent || editor.value || "").trim();
+    if (!currentText) {
+      document.execCommand("insertText", false, markdown);
+      await sleep(100);
+    }
+
+    const finalText = (editor.innerText || editor.textContent || editor.value || "").trim();
+    return finalText
+      ? { ok: true, method: "juejin-markdown" }
+      : { ok: false, error: "掘金正文写入失败" };
+  }
+
+  function findJuejinEditor() {
+    const candidates = [
+      ...document.querySelectorAll(
+        ".bytemd-editor .CodeMirror, .bytemd-editor .cm-content, .CodeMirror, .cm-content, textarea"
+      )
+    ].filter((el) => {
+      if (/标题/i.test(el.getAttribute("placeholder") || "")) return false;
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return rect.width > 150 && rect.height > 50 && style.display !== "none" && style.visibility !== "hidden";
+    });
+    return candidates.sort((a, b) => {
+      const ra = a.getBoundingClientRect();
+      const rb = b.getBoundingClientRect();
+      return rb.width * rb.height - ra.width * ra.height;
+    })[0] || null;
+  }
+
+  function getEditorText(editor) {
+    if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
+      return editor.value || "";
+    }
+    if (editor.classList.contains("CodeMirror") && editor.CodeMirror) {
+      return editor.CodeMirror.getValue() || "";
+    }
+    return editor.textContent || "";
   }
 
   // ==================== 微信公众号 ====================
@@ -109,21 +461,16 @@
       return { ok: false, retry: true, error: "尚未进入公众号编辑页" };
     }
 
-    // 标题：新编辑器 textarea[placeholder=请在这里输入标题]；老编辑器 #title
+    // 标题：新编辑器 textarea[placeholder=请在这里输入标题] / contenteditable；老编辑器 #title
+    let titleFilled = !title;
     if (title) {
-      const titleEl = document.querySelector(
-        'textarea[placeholder*="标题"], input[placeholder*="标题"], #title, [data-placeholder*="标题"]'
-      );
-      if (titleEl) {
-        titleEl.focus();
-        const short = title.slice(0, 64); // 公众号标题上限 64 字
-        if (titleEl.tagName === "TEXTAREA" || titleEl.tagName === "INPUT") {
-          setNativeValue(titleEl, short);
-        } else {
-          document.execCommand("selectAll", false, null);
-          document.execCommand("insertText", false, short);
-        }
+      const titleEl = findVisibleTitleElement();
+      if (!titleEl) {
+        return { ok: false, retry: true, error: "公众号标题输入框尚未就绪" };
       }
+      const short = title.slice(0, 64); // 公众号标题上限 64 字
+      fillTitleElement(titleEl, short);
+      titleFilled = getElementText(titleEl).trim().length > 0;
     }
 
     // 正文
@@ -149,7 +496,7 @@
         body.innerHTML = html;
         body.dispatchEvent(new Event("input", { bubbles: true }));
       }
-      return { ok: true, method: "wechat-html" };
+      return { ok: true, method: "wechat-html", titleFilled };
     }
 
     // 纯文本兜底
@@ -159,7 +506,7 @@
     if (!body.textContent.trim()) {
       document.execCommand("insertText", false, markdown);
     }
-    return { ok: true, method: "wechat-plain" };
+    return { ok: true, method: "wechat-plain", titleFilled };
   }
 
   // 正文编辑器查找：UEditor iframe（同源）优先；新编辑器不用 iframe，
@@ -200,12 +547,82 @@
     });
   }
 
+  function extractTitleFromMarkdown(markdown) {
+    if (!markdown) return "";
+    const fmMatch = markdown.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
+    if (fmMatch) {
+      const titleLine = fmMatch[1].match(/^title\s*:\s*(.+)$/m);
+      if (titleLine) {
+        return titleLine[1].trim().replace(/^["']|["']$/g, "");
+      }
+    }
+    const body = fmMatch ? markdown.slice(fmMatch[0].length) : markdown;
+    const h1Match = body.match(/^\s*#\s+(.+)$/m);
+    if (h1Match) {
+      return h1Match[1].trim().replace(/\s+#+\s*$/, "");
+    }
+    return "";
+  }
+
+  function findVisibleTitleElement() {
+    const selectors = [
+      'textarea[placeholder*="标题"]',
+      'input[placeholder*="标题"]',
+      '#title',
+      '#post-title',
+      '[data-placeholder*="标题"]',
+      '[placeholder*="标题"]',
+      '[aria-label*="标题"]',
+      'input[formcontrolname="title"]',
+      'input[name*="Title" i]'
+    ];
+    const candidates = [...document.querySelectorAll(selectors.join(", "))];
+    const visible = candidates.find((el) => {
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return rect.width > 50 && rect.height > 10 && style.display !== "none" && style.visibility !== "hidden";
+    });
+    return visible || candidates[0] || null;
+  }
+
+  function getElementText(el) {
+    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+      return el.value || "";
+    }
+    return el.textContent || "";
+  }
+
   function fillTitle(title) {
     if (!title) return;
-    const titleInput =
-      document.querySelector("input[placeholder*='标题'], textarea[placeholder*='标题']");
+    const titleInput = findVisibleTitleElement();
     if (titleInput) {
-      setNativeValue(titleInput, title);
+      fillTitleElement(titleInput, title);
+    }
+  }
+
+  function fillTitleElement(el, value) {
+    el.focus();
+    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+      document.execCommand("selectAll", false, null);
+      document.execCommand("insertText", false, value);
+      if (el.value !== value) {
+        setNativeValue(el, value);
+      }
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      el.dispatchEvent(new Event("blur", { bubbles: true }));
+    } else {
+      document.execCommand("selectAll", false, null);
+      document.execCommand("insertText", false, value);
+      if (!el.textContent.trim()) {
+        const dt = new DataTransfer();
+        dt.setData("text/plain", value);
+        el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      }
+      if (!el.textContent.trim()) {
+        el.textContent = value;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      el.dispatchEvent(new Event("change", { bubbles: true }));
     }
   }
 

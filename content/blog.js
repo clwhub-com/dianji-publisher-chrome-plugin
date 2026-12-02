@@ -55,12 +55,12 @@
       }
 
       setStatus("✅ 已复制，启动分发…");
+      const title = extractTitleFromMarkdown(markdown) || document.title;
       // 把 markdown 交给 background 去开各平台 tab
       const resp = await chrome.runtime.sendMessage({
         type: "PIPELINE_START",
         markdown,
-        // 记录来源页信息，方便平台页回填标题/封面（TODO）
-        title: document.title,
+        title,
         sourceUrl: location.href
       });
       console.log("[dianji] pipeline start resp:", resp);
@@ -135,17 +135,41 @@
     el.click();
   }
 
-  // ---------- 来自 background 的消息（流水线状态回报，TODO 扩展） ----------
+  // ---------- 来自 background 的消息（流水线状态回报 / 重新复制 Markdown） ----------
   function handleMessage(msg, sender, sendResponse) {
     switch (msg.type) {
       case "PIPELINE_STATUS":
         setStatus(msg.text || "");
         sendResponse({ ok: true });
-        break;
+        return false;
+      case "COPY_MARKDOWN":
+        triggerCopyAndReadClipboard()
+          .then((markdown) => sendResponse({ ok: !!markdown, markdown }))
+          .catch((err) => sendResponse({ ok: false, error: String(err) }));
+        return true; // 异步响应
       default:
         sendResponse({ ok: false });
+        return false;
     }
-    return true;
+  }
+
+  function extractTitleFromMarkdown(markdown) {
+    if (!markdown) return "";
+    // 1. YAML frontmatter 中的 title
+    const fmMatch = markdown.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
+    if (fmMatch) {
+      const titleLine = fmMatch[1].match(/^title\s*:\s*(.+)$/m);
+      if (titleLine) {
+        return titleLine[1].trim().replace(/^["']|["']$/g, "");
+      }
+    }
+    // 2. 正文第一个一级标题 (# 标题)
+    const body = fmMatch ? markdown.slice(fmMatch[0].length) : markdown;
+    const h1Match = body.match(/^\s*#\s+(.+)$/m);
+    if (h1Match) {
+      return h1Match[1].trim().replace(/\s+#+\s*$/, "");
+    }
+    return "";
   }
 
   function sleep(ms) {

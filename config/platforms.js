@@ -20,7 +20,8 @@ const PLATFORMS = [
     url: "https://juejin.cn/editor/drafts/new",
     matchUrl: "https://juejin.cn/editor/drafts/*",
     editorSelector: ".CodeMirror, [contenteditable=true], textarea", // TODO: 调试确认
-    enabled: false
+    supportsMarkdown: true,
+    enabled: true
   },
   {
     id: "zhihu",
@@ -28,7 +29,8 @@ const PLATFORMS = [
     url: "https://zhuanlan.zhihu.com/write",
     matchUrl: "https://zhuanlan.zhihu.com/write*",
     editorSelector: ".public-DraftEditor-content, [contenteditable=true]", // TODO: 调试确认
-    enabled: false
+    supportsMarkdown: false,
+    enabled: true
   },
   {
     id: "cnblogs",
@@ -36,7 +38,8 @@ const PLATFORMS = [
     url: "https://i.cnblogs.com/posts/edit",
     matchUrl: "https://i.cnblogs.com/posts/edit*",
     editorSelector: "textarea, .CodeMirror, [contenteditable=true]", // TODO: 调试确认
-    enabled: false
+    supportsMarkdown: true,
+    enabled: true
   },
   {
     id: "wechat",
@@ -45,6 +48,7 @@ const PLATFORMS = [
     matchUrl: "https://mp.weixin.qq.com/*",
     // 两段式：先开首页取 token 跳编辑页（编辑页 URL 无法预知），正文在 UEditor iframe 里
     editorSelector: "iframe#ueditor_0", // TODO: 调试确认（新编辑器可能不同）
+    supportsMarkdown: false,
     enabled: true
   }
 ];

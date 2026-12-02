@@ -11,7 +11,14 @@
     "clipboardWrite"
   ],
   "host_permissions": [
-    "https://growth.clwhub.com/*"
+    "https://growth.clwhub.com/*",
+    "https://edit.wemd.app/*",
+    "https://i.cnblogs.com/*",
+    "https://account.cnblogs.com/*",
+    "https://zhuanlan.zhihu.com/*",
+    "https://www.zhihu.com/*",
+    "https://juejin.cn/*",
+    "https://mp.weixin.qq.com/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -23,7 +30,7 @@
       "run_at": "document_idle"
     },
     {
-      "matches": ["https://edit.wemd.app/*", "https://juejin.cn/*", "https://zhuanlan.zhihu.com/*", "https://www.cnblogs.com/*", "https://mp.weixin.qq.com/*", "https://jimmysong.io/*"],
+      "matches": ["https://edit.wemd.app/*", "https://juejin.cn/*", "https://zhuanlan.zhihu.com/*", "https://www.cnblogs.com/*", "https://i.cnblogs.com/*", "https://mp.weixin.qq.com/*", "https://jimmysong.io/*"],
       "js": ["content/platform.js"],
       "run_at": "document_idle"
     }

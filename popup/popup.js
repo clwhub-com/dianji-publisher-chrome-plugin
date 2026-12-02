@@ -1,9 +1,9 @@
 // popup：展示平台列表 + 连通性测试（骨架阶段）
 const PLATFORMS = [
   { id: "wemd", name: "WeMD 排版（公众号前置）", enabled: true },
-  { id: "juejin", name: "掘金", enabled: false },
-  { id: "zhihu", name: "知乎专栏", enabled: false },
-  { id: "cnblogs", name: "博客园", enabled: false },
+  { id: "juejin", name: "掘金", enabled: true },
+  { id: "zhihu", name: "知乎专栏", enabled: true },
+  { id: "cnblogs", name: "博客园", enabled: true },
   { id: "wechat", name: "微信公众号", enabled: true }
 ];
 

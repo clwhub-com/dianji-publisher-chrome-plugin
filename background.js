@@ -5,12 +5,12 @@
 //      骨架阶段先内置一份精简配置，后续与 config/platforms.js 合并统一。
 
 const PLATFORMS = [
-  { id: "juejin", name: "掘金", url: "https://juejin.cn/editor/drafts/new", matchUrl: "https://juejin.cn/editor/drafts/*", enabled: false },
-  { id: "zhihu", name: "知乎专栏", url: "https://zhuanlan.zhihu.com/write", matchUrl: "https://zhuanlan.zhihu.com/write*", enabled: false },
-  { id: "cnblogs", name: "博客园", url: "https://i.cnblogs.com/posts/edit", matchUrl: "https://i.cnblogs.com/posts/edit*", enabled: false },
+  { id: "juejin", name: "掘金", url: "https://juejin.cn/editor/drafts/new", matchUrl: "https://juejin.cn/editor/drafts/*", supportsMarkdown: true, enabled: true },
+  { id: "zhihu", name: "知乎专栏", url: "https://zhuanlan.zhihu.com/write", matchUrl: "https://zhuanlan.zhihu.com/write*", supportsMarkdown: false, enabled: true },
+  { id: "cnblogs", name: "博客园", url: "https://i.cnblogs.com/posts/edit", matchUrl: "https://i.cnblogs.com/posts/edit*", supportsMarkdown: true, enabled: true },
   // 微信公众号：编辑页 URL 需要动态 token，先开首页由 content script 取 token 再跳转，
   // 流程为两段式（deferred），见 runPipeline 中的二次等待逻辑
-  { id: "wechat", name: "微信公众号", url: "https://mp.weixin.qq.com/", matchUrl: "https://mp.weixin.qq.com/*", enabled: true }
+  { id: "wechat", name: "微信公众号", url: "https://mp.weixin.qq.com/", matchUrl: "https://mp.weixin.qq.com/*", supportsMarkdown: false, enabled: true }
 ];
 
 // WeMD 排版器（公众号前置步骤）：填入 markdown -> 点「复制到公众号」-> 剪贴板得到带样式 HTML
@@ -19,6 +19,7 @@ const WEMD = { url: "https://edit.wemd.app/", matchUrl: "https://edit.wemd.app/*
 const TAB_LOAD_TIMEOUT = 20000;
 const TAB_SETTLE_DELAY = 1500;
 const BETWEEN_TABS_DELAY = 500;
+const ACTION_STEP_DELAY = 100;
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   switch (msg.type) {
@@ -47,20 +48,21 @@ async function runPipeline(args) {
   }
 }
 
-async function runPipelineInner({ markdown, title, sourceUrl }) {
+async function runPipelineInner({ markdown, title }) {
   const enabled = PLATFORMS.filter((p) => p.enabled);
   console.log("[pipeline] 启动，平台:", enabled.map((p) => p.id).join(", "));
 
-  // 预处理：公众号需要带样式富文本，先经 WeMD 排版复制（在打开各平台 tab 之前）
+  // 预处理（源文章复制 Markdown 副本后、打开各平台之前）：
+  // 不支持 Markdown 的富文本平台（公众号、知乎等）需要内联样式 HTML，打开 WeMD 复制后关闭 WeMD 标签页
   let wechatHtml = null;
-  if (enabled.some((p) => p.id === "wechat")) {
+  if (enabled.some((p) => !p.supportsMarkdown)) {
     try {
       const r = await preprocessWechatHtml(markdown);
       if (r.ok && r.html) {
         wechatHtml = r.html;
         console.log("[pipeline] WeMD 排版成功，HTML 长度:", r.html.length);
       } else {
-        console.warn("[pipeline] WeMD 排版失败，公众号将退回纯文本粘贴:", r?.error);
+        console.warn("[pipeline] WeMD 排版失败，富文本平台将退回纯文本粘贴:", r?.error);
       }
     } catch (err) {
       console.warn("[pipeline] WeMD 预处理异常:", err);
@@ -68,22 +70,39 @@ async function runPipelineInner({ markdown, title, sourceUrl }) {
   }
 
   const results = [];
+  const openedTargets = [];
 
+  // 第一阶段：一个一个打开所有支持的平台发文页面（网络慢加载失败时最多重试 2 次），
+  // 校验是否为正确的发文 URL；若最终失败或未进入正确发文页，则激活对应 tab、注入错误提示并中止流程
+  const MAX_OPEN_RETRIES = 2;
   for (const platform of enabled) {
+    let currentTabId = null;
+    const onTabRef = (id) => {
+      currentTabId = id;
+    };
     try {
-      let tab;
-      if (platform.id === "wechat") {
-        // 公众号：优先复用带 token 的 tab 提取 token 后新开编辑页；没有才走 root 等重定向
-        tab = await openWechatEditorTab(platform);
-        await sleep(1500); // 编辑器（新编辑器/UEditor）初始渲染缓冲
-      } else {
-        tab = await openPlatformTab(platform);
-        await waitForTabComplete(tab.id, platform);
-        await sleep(TAB_SETTLE_DELAY);
-      }
+      const landed = await openPlatformWithRetry(platform, onTabRef, MAX_OPEN_RETRIES);
+      openedTargets.push({ platform, tab: landed });
+      await sleep(BETWEEN_TABS_DELAY);
+    } catch (err) {
+      const errMsg = err?.message || String(err);
+      console.log(`[pipeline] ${platform.name} 打开发文页失败:`, errMsg);
+      await injectPageError(currentTabId, platform.name, errMsg);
+      results.push({ platform: platform.id, ok: false, error: errMsg });
+      return results; // 停在出错的 tab 上，让用户处理后重新开始
+    }
+  }
 
-      // 粘贴前必须切到该 tab（编辑器渲染/焦点依赖前台）
+  // 第二阶段：一个一个激活平台 tab，直接用已保存的 Markdown 或内联样式 HTML 副本粘贴
+  let lastActivatedTabId = null;
+  for (const { platform, tab } of openedTargets) {
+    try {
+      const pasteHtml = !platform.supportsMarkdown ? wechatHtml : undefined;
+
+      // 粘贴前必须切到该平台 tab（编辑器渲染/焦点依赖前台）
       await activateTab(tab.id);
+      lastActivatedTabId = tab.id;
+      await sleep(ACTION_STEP_DELAY);
 
       // 粘贴：编辑器未就绪时 content script 返回 retry，公众号最多重试 8 次
       const maxAttempts = platform.id === "wechat" ? 8 : 5;
@@ -94,38 +113,242 @@ async function runPipelineInner({ markdown, title, sourceUrl }) {
           type: "PIPELINE_PASTE",
           markdown,
           title,
-          html: platform.id === "wechat" ? wechatHtml : undefined
+          html: pasteHtml
         }).catch((err) => ({ ok: false, retry: true, error: String(err) }));
         if (!resp?.retry) break;
         await sleep(retryDelay);
       }
+
       console.log(`[pipeline] ${platform.name} 粘贴结果:`, resp);
-      results.push({ platform: platform.id, ok: !!resp?.ok, detail: resp });
+      if (!resp?.ok) {
+        const errMsg = resp?.error || "粘贴失败";
+        await injectPageError(tab.id, platform.name, errMsg);
+        results.push({ platform: platform.id, ok: false, error: errMsg, detail: resp });
+        return results; // 粘贴失败立即中止，停在出错的平台 tab 上
+      }
+      results.push({ platform: platform.id, ok: true, detail: resp });
 
       // 粘贴完把该 tab 激活一下再切走，保证编辑器渲染（部分编辑器需要可见才渲染）
       await chrome.tabs.update(tab.id, { active: true });
       await sleep(BETWEEN_TABS_DELAY);
     } catch (err) {
-      console.error(`[pipeline] ${platform.name} 失败:`, err);
-      results.push({ platform: platform.id, ok: false, error: String(err) });
+      const errMsg = err?.message || String(err);
+      console.log(`[pipeline] ${platform.name} 粘贴失败:`, errMsg);
+      await injectPageError(tab.id, platform.name, errMsg);
+      results.push({ platform: platform.id, ok: false, error: errMsg });
+      return results; // 粘贴异常立即中止，停在出错的平台 tab 上
     }
   }
 
-  // 最后回到来源页
+  // 所有已启用平台均粘贴成功时，在最后激活的页面注入成功提示
+  if (lastActivatedTabId != null && results.length === enabled.length && results.every((r) => r.ok)) {
+    const names = enabled.map((p) => p.name).join("、");
+    await injectPageSuccess(lastActivatedTabId, names, "所有平台均已完成标题与正文粘贴。");
+  }
+
   console.log("[pipeline] 全部完成:", results);
   return results;
 }
 
-async function openPlatformTab(platform) {
-  // 复用已打开的平台 tab（避免重复开新窗口）
+// 在最后激活的平台页面注入全部成功提示条
+async function injectPageSuccess(tabId, platformsText, message) {
+  if (tabId == null) return;
+  try {
+    await activateTab(tabId).catch(() => {});
+    const resp = await chrome.tabs
+      .sendMessage(tabId, { type: "PIPELINE_SUCCESS", platforms: platformsText, message })
+      .catch(() => null);
+    if (resp?.ok) return;
+
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (names, msg) => {
+        const existing = document.getElementById("dianji-pipeline-banner");
+        if (existing) existing.remove();
+        const banner = document.createElement("div");
+        banner.id = "dianji-pipeline-banner";
+        Object.assign(banner.style, {
+          position: "fixed",
+          top: "16px",
+          right: "16px",
+          zIndex: "2147483647",
+          maxWidth: "420px",
+          padding: "12px 16px",
+          borderRadius: "10px",
+          background: "#dcfce7",
+          border: "1px solid #22c55e",
+          color: "#166534",
+          fontSize: "13px",
+          lineHeight: "1.5",
+          fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif',
+          boxShadow: "0 6px 20px rgba(0, 0, 0, 0.18)"
+        });
+        const header = document.createElement("div");
+        Object.assign(header.style, {
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          fontWeight: "600",
+          marginBottom: "4px"
+        });
+        const titleSpan = document.createElement("span");
+        titleSpan.textContent = `✅ ${names || "全部平台"} 粘贴成功`;
+        const closeBtn = document.createElement("span");
+        closeBtn.textContent = "✕";
+        Object.assign(closeBtn.style, { cursor: "pointer", marginLeft: "12px", fontWeight: "700" });
+        closeBtn.onclick = () => banner.remove();
+        header.appendChild(titleSpan);
+        header.appendChild(closeBtn);
+        const body = document.createElement("div");
+        body.style.wordBreak = "break-all";
+        body.textContent = msg || "所有已启用平台均已完成标题与正文粘贴。";
+        banner.appendChild(header);
+        banner.appendChild(body);
+        (document.body || document.documentElement).appendChild(banner);
+      },
+      args: [platformsText, message]
+    });
+  } catch (err) {
+    console.warn("[pipeline] 注入页面成功提示失败:", err);
+  }
+}
+
+// 在出错的平台页面注入错误提示条，方便直接看到失败原因
+async function injectPageError(tabId, platformName, errorMsg) {
+  if (tabId == null) return;
+  try {
+    await activateTab(tabId).catch(() => {});
+    const resp = await chrome.tabs
+      .sendMessage(tabId, { type: "PIPELINE_ERROR", platform: platformName, error: errorMsg })
+      .catch(() => null);
+    if (resp?.ok) return;
+
+    // 兜底：若页面尚未触发 document_idle（例如加载超时），直接通过 scripting API 注入
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (name, msg) => {
+        const existing = document.getElementById("dianji-pipeline-error");
+        if (existing) existing.remove();
+        const banner = document.createElement("div");
+        banner.id = "dianji-pipeline-error";
+        Object.assign(banner.style, {
+          position: "fixed",
+          top: "16px",
+          right: "16px",
+          zIndex: "2147483647",
+          maxWidth: "420px",
+          padding: "12px 16px",
+          borderRadius: "10px",
+          background: "#fee2e2",
+          border: "1px solid #ef4444",
+          color: "#991b1b",
+          fontSize: "13px",
+          lineHeight: "1.5",
+          fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif',
+          boxShadow: "0 6px 20px rgba(0, 0, 0, 0.18)"
+        });
+        const header = document.createElement("div");
+        Object.assign(header.style, {
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          fontWeight: "600",
+          marginBottom: "4px"
+        });
+        const titleSpan = document.createElement("span");
+        titleSpan.textContent = `❌ ${name || "发布流水线"} 加载/发布失败`;
+        const closeBtn = document.createElement("span");
+        closeBtn.textContent = "✕";
+        Object.assign(closeBtn.style, { cursor: "pointer", marginLeft: "12px", fontWeight: "700" });
+        closeBtn.onclick = () => banner.remove();
+        header.appendChild(titleSpan);
+        header.appendChild(closeBtn);
+        const body = document.createElement("div");
+        body.style.wordBreak = "break-all";
+        body.textContent = msg || "未知错误";
+        banner.appendChild(header);
+        banner.appendChild(body);
+        (document.body || document.documentElement).appendChild(banner);
+      },
+      args: [platformName, errorMsg]
+    });
+  } catch (err) {
+    console.warn("[pipeline] 注入页面错误提示失败:", err);
+  }
+}
+
+async function openPlatformWithRetry(platform, onTabRef, maxRetries = 2) {
+  let lastErr = null;
+  let lastTabId = null;
+  const trackTab = (id) => {
+    lastTabId = id;
+    onTabRef?.(id);
+  };
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      if (attempt > 0) {
+        console.log(`[pipeline] ${platform.name} 第 ${attempt} 次重试打开发文页...`);
+        await sleep(1000);
+      }
+      let tab;
+      if (platform.id === "wechat") {
+        tab = await openWechatEditorTab(platform, trackTab);
+        await sleep(1500);
+      } else {
+        tab = await openPlatformTab(platform, trackTab);
+        await sleep(TAB_SETTLE_DELAY);
+      }
+
+      const landed = await chrome.tabs.get(tab.id);
+      if (!isValidEditorUrl(platform, landed.url)) {
+        throw new Error(
+          `未进入正确的发文页面（可能未登录或发生了跳转），请先处理后回到文章页重新开始。当前 URL: ${landed.url || "未知"}`
+        );
+      }
+      return landed;
+    } catch (err) {
+      lastErr = err;
+      const errMsg = err?.message || String(err);
+      // 明确是未登录/登录态过期跳转，无需无效重试，直接暴露给用户处理
+      if (errMsg.includes("未进入正确的发文页面") || errMsg.includes("登录态已过期")) {
+        throw err;
+      }
+      if (attempt < maxRetries && platform.id === "wechat" && lastTabId != null) {
+        await chrome.tabs.remove(lastTabId).catch(() => {});
+        lastTabId = null;
+      }
+    }
+  }
+  throw lastErr;
+}
+
+function isValidEditorUrl(platform, url) {
+  if (!url) return false;
+  if (platform.id === "wechat") {
+    return url.includes("appmsg") && /[?&]token=[^&#]+/.test(url);
+  }
+  const pattern = (platform.matchUrl || platform.url)
+    .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*");
+  return new RegExp(`^${pattern}$`).test(url);
+}
+
+async function openPlatformTab(platform, onTabRef) {
+  // 复用已打开的平台 tab（避免重复开新窗口），并用 navigateAndWait 避免竞态
   const existing = await chrome.tabs.query({ url: platform.matchUrl });
   if (existing.length > 0) {
     const t = existing[0];
-    await chrome.tabs.update(t.id, { active: true, url: platform.url }); // 重新指向新建文章页
+    onTabRef?.(t.id);
+    await activateTab(t.id);
+    await navigateAndWait(t.id, { active: true, url: platform.url }, platform);
     return t;
   }
   const active = platform.id === "wechat";
-  return chrome.tabs.create({ url: platform.url, active });
+  const tab = await chrome.tabs.create({ url: platform.url, active });
+  onTabRef?.(tab.id);
+  await waitForTabComplete(tab.id, platform);
+  return tab;
 }
 
 // 操作前必须切换到对应 tab：激活 tab 并聚焦所在窗口
@@ -152,7 +375,7 @@ function wechatEditorUrl(token) {
 // 公众号专用：
 // 1) 已有带 token 的公众号 tab -> 提取 token 后在新 tab 打开编辑页（若原 tab 是公众号首页则关闭）
 // 2) 没有 -> 先开公众号首页拿 token，再在新 tab 打开编辑页并关闭首页
-async function openWechatEditorTab(platform) {
+async function openWechatEditorTab(platform, onTabRef) {
   const mpTabs = await chrome.tabs.query({ url: platform.matchUrl });
   let cachedToken = null;
   let homeTabToClose = null;
@@ -169,7 +392,7 @@ async function openWechatEditorTab(platform) {
 
   if (cachedToken) {
     console.log("[pipeline] 提取到公众号 token，在新 tab 打开编辑页:", cachedToken);
-    const editorTab = await openWechatEditorInNewTab(cachedToken, platform);
+    const editorTab = await openWechatEditorInNewTab(cachedToken, platform, onTabRef);
     if (homeTabToClose) {
       await chrome.tabs.remove(homeTabToClose.id).catch(() => {});
     }
@@ -178,10 +401,11 @@ async function openWechatEditorTab(platform) {
 
   console.log("[pipeline] 无带 token 的公众号 tab，先开首页拿 token");
   const homeTab = await chrome.tabs.create({ url: "https://mp.weixin.qq.com/", active: true });
+  onTabRef?.(homeTab.id);
   await activateTab(homeTab.id);
   const token = await waitForTabToken(homeTab.id, platform, WECHAT_LOAD_TIMEOUT);
 
-  const editorTab = await openWechatEditorInNewTab(token, platform);
+  const editorTab = await openWechatEditorInNewTab(token, platform, onTabRef);
   await chrome.tabs.remove(homeTab.id).catch(() => {});
   return editorTab;
 }
@@ -228,8 +452,9 @@ function waitForTabToken(tabId, platform, timeout = WECHAT_LOAD_TIMEOUT) {
   });
 }
 
-async function openWechatEditorInNewTab(token, platform) {
+async function openWechatEditorInNewTab(token, platform, onTabRef) {
   const tab = await chrome.tabs.create({ url: wechatEditorUrl(token), active: true });
+  onTabRef?.(tab.id);
   await activateTab(tab.id);
   await waitForWechatEditorReady(tab.id, platform);
   const landed = await chrome.tabs.get(tab.id);
@@ -321,10 +546,12 @@ async function preprocessWechatHtml(markdown) {
   // 「复制到公众号」写系统剪贴板 + 读回 HTML 都需要页面处于聚焦状态
   // 操作前必须切到 wemd tab 并聚焦窗口
   await activateTab(tab.id);
-  await sleep(500);
+  await sleep(ACTION_STEP_DELAY);
 
   const resp = await chrome.tabs.sendMessage(tab.id, { type: "WEMD_FILL", markdown });
   if (!resp?.ok) return resp || { ok: false, error: "wemd 无响应" };
+  await sleep(ACTION_STEP_DELAY);
+  await chrome.tabs.remove(tab.id).catch(() => {});
   return { ok: true, html: resp.html };
 }
 
