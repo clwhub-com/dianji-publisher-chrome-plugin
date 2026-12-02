@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#17171d"/>
+      <stop offset="1" stop-color="#070709"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 背景圆角方形 -->
+  <rect width="512" height="512" rx="110" fill="url(#bg)"/>
+
+  <!-- 主开口环：品红笔触，右下留缺口 -->
+  <circle cx="256" cy="256" r="126" fill="none" stroke="#e3006d"
+          stroke-width="50" stroke-linecap="round"
+          stroke-dasharray="594 198" transform="rotate(90 256 256)"/>
+
+  <!-- 中心墨滴（带高光） -->
+  <circle cx="256" cy="256" r="38" fill="#e3006d"/>
+  <circle cx="245" cy="242" r="12" fill="#ff7ab8"/>
+
+  <!-- 放射墨滴：品红衍生色 + 白 + 灰 -->
+  <g>
+    <circle cx="436" cy="256" r="14" fill="#e3006d"/>
+    <circle cx="412" cy="346" r="8"  fill="#ffffff"/>
+    <circle cx="346" cy="412" r="10" fill="#ff5ca8"/>
+    <circle cx="256" cy="436" r="7"  fill="#9ca3af"/>
+    <circle cx="166" cy="412" r="10" fill="#e3006d"/>
+    <circle cx="100" cy="346" r="8"  fill="#ffffff"/>
+    <circle cx="76"  cy="256" r="14" fill="#a1004f"/>
+    <circle cx="100" cy="166" r="8"  fill="#ff5ca8"/>
+    <circle cx="166" cy="100" r="10" fill="#ffffff"/>
+    <circle cx="256" cy="76"  r="7"  fill="#9ca3af"/>
+    <circle cx="346" cy="100" r="10" fill="#e3006d"/>
+    <circle cx="412" cy="166" r="8"  fill="#ff5ca8"/>
+  </g>
+</svg>
