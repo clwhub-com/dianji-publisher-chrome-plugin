@@ -39,6 +39,14 @@ const PLATFORMS = [
     enabled: true
   },
   {
+    id: "csdn",
+    name: "CSDN",
+    url: "https://editor.csdn.net/md/",
+    matchUrl: "https://editor.csdn.net/md*",
+    supportsMarkdown: true,
+    enabled: true
+  },
+  {
     id: "sohu",
     name: "搜狐号",
     url: "https://mp.sohu.com/mpfe/v4/contentManagement/news/addarticle",

@@ -136,6 +136,8 @@
         return doPasteWechat({ markdown, title: resolvedTitle, html });
       case "i.cnblogs.com":
         return doPasteCnblogs({ markdown, title: resolvedTitle });
+      case "editor.csdn.net":
+        return doPasteCsdn({ markdown, title: resolvedTitle });
       case "zhuanlan.zhihu.com":
         return doPasteZhihu({ markdown, title: resolvedTitle, html });
       case "juejin.cn":
@@ -226,6 +228,65 @@
       )
     ].filter((el) => {
       if (el.id === "post-title" || isTitleElement(el)) return false;
+      return isVisibleElement(el, 150, 80);
+    });
+    if (directCandidates.length > 0) {
+      return sortByAreaDesc(directCandidates)[0];
+    }
+    return findSameOriginIframeBody(150, 80);
+  }
+
+  async function doPasteCsdn({ markdown, title }) {
+    const editor = findCsdnEditor();
+    if (!editor) {
+      return { ok: false, retry: true, error: "CSDN 编辑器尚未就绪" };
+    }
+
+    // 标题：input，placeholder「请输入文章标题」，上限 100 字符
+    if (title) {
+      const titleEl = findVisibleTitleElement();
+      if (titleEl) fillTitleElement(titleEl, title.slice(0, 100));
+    }
+
+    editor.focus();
+
+    // CSDN 正文为 cledit 编辑器（contenteditable pre），Markdown 源码模式
+    if (editor.tagName === "TEXTAREA") {
+      execCmd(document, "selectAll");
+      execCmd(document, "insertText", markdown);
+      if (!editor.value.trim()) {
+        setNativeValue(editor, markdown);
+      }
+      editor.dispatchEvent(new Event("change", { bubbles: true }));
+      return editor.value.trim()
+        ? { ok: true, method: "csdn-textarea" }
+        : { ok: false, error: "CSDN textarea 写入失败" };
+    }
+
+    execCmd(document, "selectAll");
+    execCmd(document, "delete");
+    execCmd(document, "insertText", markdown);
+    if (!getEditorText(editor).trim()) {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", markdown);
+      editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    }
+    if (!getEditorText(editor).trim()) {
+      editor.textContent = markdown;
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    return getEditorText(editor).trim()
+      ? { ok: true, method: "csdn-cledit" }
+      : { ok: false, error: "CSDN 正文写入失败" };
+  }
+
+  function findCsdnEditor() {
+    const directCandidates = [
+      ...document.querySelectorAll(
+        'pre[contenteditable="true"], .cledit-section, .editor [contenteditable="true"], [contenteditable="true"], textarea'
+      )
+    ].filter((el) => {
+      if (el.id === "article-title" || isTitleElement(el)) return false;
       return isVisibleElement(el, 150, 80);
     });
     if (directCandidates.length > 0) {
