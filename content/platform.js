@@ -129,7 +129,8 @@
   // ==================== 粘贴分发入口 ====================
 
   async function doPaste({ markdown, title, html }) {
-    const resolvedTitle = extractTitleFromMarkdown(markdown) || title;
+    // 工作台传入的标题优先，其次才从 Markdown 自动提取
+    const resolvedTitle = title || extractTitleFromMarkdown(markdown);
 
     switch (location.hostname) {
       case "mp.weixin.qq.com":

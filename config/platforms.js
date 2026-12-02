@@ -1,4 +1,4 @@
-// 全局共享配置中心（供 background.js 和 popup.js 共用，单一数据源）
+// 全局共享配置中心（供 background.js 和 workbench.js 共用，单一数据源）
 
 // WeMD 排版器（富文本平台前置步骤）：填入 markdown -> 点「复制到公众号」-> 得到内联样式 HTML
 const WEMD = {

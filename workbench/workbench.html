@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+      background: #1e1e2e;
+      color: #e5e5e5;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-height: 100vh;
+    }
+    h1 { font-size: 15px; margin: 0; }
+    .field-label { font-size: 12px; color: #9aa0b0; display: block; margin-bottom: 6px; }
+    input[type="text"], textarea {
+      width: 100%;
+      background: #2a2a3d;
+      border: 1px solid #3a3a4f;
+      border-radius: 8px;
+      color: #e5e5e5;
+      padding: 10px 12px;
+      font: inherit;
+    }
+    input[type="text"]:focus, textarea:focus { outline: none; border-color: #6366f1; }
+    textarea { min-height: 200px; resize: vertical; line-height: 1.6; }
+    .platform-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+    .platform-list li {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 10px; background: #2a2a3d; border-radius: 8px;
+    }
+    .platform-label { display: flex; align-items: center; gap: 8px; cursor: pointer; flex: 1; }
+    .platform-label input { accent-color: #6366f1; cursor: pointer; }
+    .status { font-size: 12px; color: #9aa0b0; white-space: nowrap; margin-left: 8px; }
+    .status.ok { color: #22c55e; }
+    .status.err { color: #ef4444; }
+    .status.busy { color: #a5b4fc; }
+    button {
+      padding: 10px 0; width: 100%; border: 0; border-radius: 8px;
+      font: inherit; font-weight: 600; cursor: pointer;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .primary { background: #6366f1; color: #fff; }
+    .ghost { background: #2a2a3d; color: #cbd5e1; border: 1px solid #3a3a4f; }
+    #status { font-size: 12px; color: #a5b4fc; min-height: 16px; line-height: 1.5; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <h1>发布流水线</h1>
+
+  <div>
+    <label class="field-label" for="title">标题</label>
+    <input type="text" id="title" placeholder="文章标题（留空则从 Markdown 自动提取）" />
+  </div>
+
+  <div>
+    <label class="field-label" for="markdown">Markdown 正文</label>
+    <textarea id="markdown" placeholder="粘贴或输入 Markdown 内容…"></textarea>
+    <input type="file" id="mdFile" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden />
+    <button id="pickFile" class="ghost" style="margin-top:8px">选择本地 Markdown 文件</button>
+  </div>
+
+  <div>
+    <label class="field-label">发布平台</label>
+    <ul id="platforms" class="platform-list"></ul>
+  </div>
+
+  <button id="publish" class="primary">发 文</button>
+
+  <div id="status"></div>
+
+  <script src="../config/platforms.js"></script>
+  <script src="workbench.js"></script>
+</body>
+</html>

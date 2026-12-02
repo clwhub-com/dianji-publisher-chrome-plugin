@@ -9,6 +9,29 @@ const TAB_SETTLE_DELAY = TIMING.tabSettleDelay;
 const BETWEEN_TABS_DELAY = TIMING.betweenTabsDelay;
 const ACTION_STEP_DELAY = TIMING.actionStepDelay;
 
+// 点击扩展图标直接打开侧边栏工作台（Chrome 114+）
+if (chrome.sidePanel?.setPanelBehavior) {
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+}
+
+// 与侧边栏工作台之间的进度推送通道（Port 长连接）
+let pipelinePort = null;
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "pipeline") return;
+  pipelinePort = port;
+  port.onDisconnect.addListener(() => {
+    if (pipelinePort === port) pipelinePort = null;
+  });
+});
+
+function emitProgress(payload) {
+  if (pipelinePort) {
+    try {
+      pipelinePort.postMessage({ type: "PIPELINE_PROGRESS", ...payload });
+    } catch {}
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   switch (msg.type) {
     case "PIPELINE_START":
@@ -34,14 +57,19 @@ async function runPipeline(args) {
   }
 }
 
-async function runPipelineInner({ markdown, title }) {
-  const enabled = PLATFORMS.filter((p) => p.enabled);
+async function runPipelineInner({ markdown, title, platformIds }) {
+  const enabled =
+    platformIds && platformIds.length > 0
+      ? PLATFORMS.filter((p) => platformIds.includes(p.id))
+      : PLATFORMS.filter((p) => p.enabled);
   console.log("[pipeline] 启动，平台:", enabled.map((p) => p.id).join(", "));
+  emitProgress({ event: "start", platforms: enabled.map((p) => ({ id: p.id, name: p.name })) });
 
   // 预处理（源文章复制 Markdown 副本后、打开各平台之前）：
-  // 不支持 Markdown 的富文本平台（公众号、知乎、搜狐、百家号）需要内联样式 HTML
+  // 不支持 Markdown 的富文本平台（公众号、知乎、搜狐、百家号、头条、抖音）需要内联样式 HTML
   let richHtml = null;
   if (enabled.some((p) => !p.supportsMarkdown)) {
+    emitProgress({ event: "wemd", status: "start" });
     try {
       const r = await preprocessRichHtml(markdown);
       if (r.ok && r.html) {
@@ -53,6 +81,7 @@ async function runPipelineInner({ markdown, title }) {
     } catch (err) {
       console.warn("[pipeline] WeMD 预处理异常:", err);
     }
+    emitProgress({ event: "wemd", status: richHtml ? "done" : "error", error: richHtml ? undefined : "WeMD 排版失败" });
   }
 
   const results = [];
@@ -65,15 +94,19 @@ async function runPipelineInner({ markdown, title }) {
     const onTabRef = (id) => {
       currentTabId = id;
     };
+    emitProgress({ event: "open", platformId: platform.id, status: "start" });
     try {
       const landed = await openPlatformWithRetry(platform, onTabRef, MAX_OPEN_RETRIES);
       openedTargets.push({ platform, tab: landed });
+      emitProgress({ event: "open", platformId: platform.id, status: "done" });
       await sleep(BETWEEN_TABS_DELAY);
     } catch (err) {
       const errMsg = err?.message || String(err);
       console.log(`[pipeline] ${platform.name} 打开发文页失败:`, errMsg);
+      emitProgress({ event: "open", platformId: platform.id, status: "error", error: errMsg });
       await injectPageError(currentTabId, platform.name, errMsg);
       results.push({ platform: platform.id, ok: false, error: errMsg });
+      emitProgress({ event: "done", results });
       return results; // 停在出错的 tab 上，让用户处理后重新开始
     }
   }
@@ -84,6 +117,7 @@ async function runPipelineInner({ markdown, title }) {
     try {
       const pasteHtml = !platform.supportsMarkdown ? richHtml : undefined;
 
+      emitProgress({ event: "paste", platformId: platform.id, status: "start" });
       await activateTab(tab.id);
       lastActivatedTabId = tab.id;
       await sleep(ACTION_STEP_DELAY);
@@ -105,10 +139,13 @@ async function runPipelineInner({ markdown, title }) {
       console.log(`[pipeline] ${platform.name} 粘贴结果:`, resp);
       if (!resp?.ok) {
         const errMsg = resp?.error || "粘贴失败";
+        emitProgress({ event: "paste", platformId: platform.id, status: "error", error: errMsg });
         await injectPageError(tab.id, platform.name, errMsg);
         results.push({ platform: platform.id, ok: false, error: errMsg, detail: resp });
+        emitProgress({ event: "done", results });
         return results; // 粘贴失败立即中止，停在出错的平台 tab 上
       }
+      emitProgress({ event: "paste", platformId: platform.id, status: "done" });
       results.push({ platform: platform.id, ok: true, detail: resp });
 
       await chrome.tabs.update(tab.id, { active: true });
@@ -116,8 +153,10 @@ async function runPipelineInner({ markdown, title }) {
     } catch (err) {
       const errMsg = err?.message || String(err);
       console.log(`[pipeline] ${platform.name} 粘贴失败:`, errMsg);
+      emitProgress({ event: "paste", platformId: platform.id, status: "error", error: errMsg });
       await injectPageError(tab.id, platform.name, errMsg);
       results.push({ platform: platform.id, ok: false, error: errMsg });
+      emitProgress({ event: "done", results });
       return results;
     }
   }
@@ -129,6 +168,7 @@ async function runPipelineInner({ markdown, title }) {
   }
 
   console.log("[pipeline] 全部完成:", results);
+  emitProgress({ event: "done", results });
   return results;
 }
 
@@ -479,10 +519,11 @@ async function openWemdTab() {
   const existing = await chrome.tabs.query({ url: WEMD.matchUrl });
   if (existing.length > 0) {
     const t = existing[0];
+    await activateTab(t.id);
     await reloadAndWait(t.id, { name: "WeMD" });
     return t;
   }
-  const tab = await chrome.tabs.create({ url: WEMD.url, active: false });
+  const tab = await chrome.tabs.create({ url: WEMD.url, active: true });
   await waitForTabComplete(tab.id, { name: "WeMD" });
   return tab;
 }
