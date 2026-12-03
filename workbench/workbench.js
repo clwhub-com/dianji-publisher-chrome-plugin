@@ -99,10 +99,10 @@ mdFileInput.addEventListener("change", async () => {
   if (!file) return;
   try {
     const text = await file.text();
+    clearTimeout(syncTitleTimer);
+    syncTitleTimer = null;
     markdownInput.value = text;
-    if (!titleInput.value.trim()) {
-      titleInput.value = extractTitleFromMarkdown(text);
-    }
+    titleInput.value = extractTitleFromMarkdown(text);
     saveDraft();
     setStatus(`已载入文件：${file.name}`);
   } catch (err) {
@@ -112,13 +112,22 @@ mdFileInput.addEventListener("change", async () => {
   }
 });
 
-// ---------- Markdown 输入时自动补标题（仅当标题为空） ----------
+// ---------- Markdown 更新时防抖同步标题（300ms） ----------
+let syncTitleTimer = null;
+
+function syncTitleFromMarkdown() {
+  clearTimeout(syncTitleTimer);
+  syncTitleTimer = null;
+  const t = extractTitleFromMarkdown(markdownInput.value);
+  if (t) titleInput.value = t;
+}
+
 markdownInput.addEventListener("input", () => {
-  if (!titleInput.value.trim()) {
-    const t = extractTitleFromMarkdown(markdownInput.value);
-    if (t) titleInput.value = t;
-  }
-  scheduleSaveDraft();
+  clearTimeout(syncTitleTimer);
+  syncTitleTimer = setTimeout(() => {
+    syncTitleFromMarkdown();
+    saveDraft();
+  }, 300);
 });
 
 // ---------- 发文 ----------
@@ -135,6 +144,7 @@ publishBtn.addEventListener("click", () => {
     setStatus("请至少勾选一个平台");
     return;
   }
+  if (syncTitleTimer) syncTitleFromMarkdown();
   const title = titleInput.value.trim() || extractTitleFromMarkdown(markdown);
 
   setBusy(true);
