@@ -11,6 +11,7 @@ const WEMD = {
 //   name:             显示名
 //   url:              发布/新建文章页面入口
 //   matchUrl:         判断 tab 加载完成与发文页 URL 校验的匹配串
+//   articleListUrl:   主页文章列表页面（未配置表示暂不支持）
 //   supportsMarkdown: true 直接粘贴 Markdown，false 使用 WeMD 内联样式 HTML
 //   titleMaxLength:   标题最大长度限制（未设置时不截断）
 //   enabled:          是否参与本次流水线
@@ -20,14 +21,24 @@ const PLATFORMS = [
     name: "掘金",
     url: "https://juejin.cn/editor/drafts/new",
     matchUrl: "https://juejin.cn/editor/drafts/*",
+    articleListUrl: "https://juejin.cn/creator/content/article/essays?status=all",
+    articleSelector: {
+      url: "div.essays-container > a:nth-child(1)",
+      title: "div.essays-container > a:nth-child(1) span.title"
+    },
     supportsMarkdown: true,
     enabled: true
   },
   {
     id: "zhihu",
-    name: "知乎专栏",
+    name: "知乎",
     url: "https://zhuanlan.zhihu.com/write",
     matchUrl: "https://zhuanlan.zhihu.com/write*",
+    articleListUrl: "https://www.zhihu.com/creator/manage/creation/article",
+    articleSelector: {
+      url: 'div[role="list"] > div:nth-child(2) > a:nth-child(1)',
+      title: 'div[role="list"] > div:nth-child(2) > a:nth-child(1) span'
+    },
     supportsMarkdown: false,
     titleMaxLength: 100,
     enabled: true
@@ -37,6 +48,11 @@ const PLATFORMS = [
     name: "博客园",
     url: "https://i.cnblogs.com/posts/edit",
     matchUrl: "https://i.cnblogs.com/posts/edit*",
+    articleListUrl: "https://i.cnblogs.com/posts",
+    articleSelector: {
+      url: "table.table > tbody > tr.post-list-item > td:nth-child(1) a",
+      title: "table.table > tbody > tr.post-list-item > td:nth-child(1) a > span > span"
+    },
     supportsMarkdown: true,
     enabled: true
   },
@@ -45,6 +61,12 @@ const PLATFORMS = [
     name: "CSDN",
     url: "https://editor.csdn.net/md/",
     matchUrl: "https://editor.csdn.net/md*",
+    articleListUrl: "https://mp.csdn.net/mp_blog/manage/article",
+    articleSelector: {
+      url: "div.article_manage_list div.item-info-oper a:nth-child(4)",
+      title: "div.article_manage_list p.article-list-item-txt:nth-child(1)",
+      stripQuery: true
+    },
     supportsMarkdown: true,
     titleMaxLength: 100,
     enabled: true
@@ -54,6 +76,11 @@ const PLATFORMS = [
     name: "搜狐号",
     url: "https://mp.sohu.com/mpfe/v4/contentManagement/news/addarticle",
     matchUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/news/addarticle*",
+    articleListUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/first/page?newsType=1",
+    articleSelector: {
+      url: "div.content-list-main > ul > li:nth-child(1) a:nth-child(1)",
+      title: "div.content-list-main > ul > li:nth-child(1) a:nth-child(1)"
+    },
     supportsMarkdown: false,
     enabled: true
   },
@@ -62,6 +89,11 @@ const PLATFORMS = [
     name: "百家号",
     url: "https://baijiahao.baidu.com/builder/rc/edit?type=news",
     matchUrl: "https://baijiahao.baidu.com/builder/rc/edit*",
+    articleListUrl: "https://baijiahao.baidu.com/builder/rc/content?type=news",
+    articleSelector: {
+      url: "div.article-info div.title > a",
+      title: "div.article-info div.title > a"
+    },
     supportsMarkdown: false,
     titleMaxLength: 64,
     enabled: true
@@ -71,6 +103,12 @@ const PLATFORMS = [
     name: "头条",
     url: "https://mp.toutiao.com/profile_v4/graphic/publish",
     matchUrl: "https://mp.toutiao.com/profile_v4/graphic/publish*",
+    articleListUrl: "https://mp.toutiao.com/profile_v4/graphic/articles",
+    articleSelector: {
+      url: "div.article-list div.article-card-bone a",
+      title: "div.article-list div.article-card-bone a",
+      stripQuery: true
+    },
     supportsMarkdown: false,
     titleMaxLength: 30,
     enabled: true
@@ -86,9 +124,15 @@ const PLATFORMS = [
   },
   {
     id: "wechat",
-    name: "微信公众号",
+    name: "公众号",
     url: "https://mp.weixin.qq.com/",
     matchUrl: "https://mp.weixin.qq.com/*",
+    articleListUrl: "https://mp.weixin.qq.com/",
+    articleSelector: {
+      url: "div.publish_record_index div.weui-desktop-mass-appmsg__bd_container a",
+      title: "div.publish_record_index div.weui-desktop-mass-appmsg__bd_container a > span",
+      stripQuery: true
+    },
     supportsMarkdown: false,
     titleMaxLength: 64,
     enabled: true

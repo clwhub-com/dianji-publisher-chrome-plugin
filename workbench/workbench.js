@@ -3,10 +3,13 @@
 const titleInput = document.getElementById("title");
 const markdownInput = document.getElementById("markdown");
 const platformsUl = document.getElementById("platforms");
+const inspectBtn = document.getElementById("inspect");
 const publishBtn = document.getElementById("publish");
+const openListsBtn = document.getElementById("openLists");
 const pickFileBtn = document.getElementById("pickFile");
 const mdFileInput = document.getElementById("mdFile");
 const statusEl = document.getElementById("status");
+let currentMode = "publish";
 
 // ---------- 平台勾选列表（默认全选 enabled 的平台） ----------
 PLATFORMS.forEach((p) => {
@@ -130,6 +133,35 @@ markdownInput.addEventListener("input", () => {
   }, 300);
 });
 
+// ---------- 巡检发文页 ----------
+inspectBtn.addEventListener("click", () => {
+  const platformIds = getCheckedPlatformIds();
+  if (platformIds.length === 0) {
+    setStatus("请至少勾选一个平台");
+    return;
+  }
+  currentMode = "inspect";
+  setBusy(true);
+  resetStatuses();
+  setStatus("巡检发文页面能否正常打开…");
+
+  chrome.runtime
+    .sendMessage({ type: "PIPELINE_INSPECT", platformIds })
+    .then((resp) => {
+      if (!resp?.ok) {
+        setBusy(false);
+        setStatus("巡检失败：" + (resp?.error || "未知错误"));
+        return;
+      }
+      setBusy(false);
+      renderResults(resp.result);
+    })
+    .catch((err) => {
+      setBusy(false);
+      setStatus("巡检启动失败：" + String(err));
+    });
+});
+
 // ---------- 发文 ----------
 publishBtn.addEventListener("click", () => {
   const markdown = markdownInput.value.trim();
@@ -137,9 +169,7 @@ publishBtn.addEventListener("click", () => {
     setStatus("请先输入 Markdown 内容");
     return;
   }
-  const platformIds = [...platformsUl.querySelectorAll('input[type="checkbox"]:checked')].map(
-    (c) => c.value
-  );
+  const platformIds = getCheckedPlatformIds();
   if (platformIds.length === 0) {
     setStatus("请至少勾选一个平台");
     return;
@@ -147,6 +177,7 @@ publishBtn.addEventListener("click", () => {
   if (syncTitleTimer) syncTitleFromMarkdown();
   const title = titleInput.value.trim() || extractTitleFromMarkdown(markdown);
 
+  currentMode = "publish";
   setBusy(true);
   resetStatuses();
   const needsWemd = platformIds.some((id) => {
@@ -172,6 +203,70 @@ publishBtn.addEventListener("click", () => {
       setStatus("启动失败：" + String(err));
     });
 });
+
+// ---------- 获取最新文章链接（打开各平台文章列表页并提取最新文章写入剪贴板） ----------
+openListsBtn.addEventListener("click", () => {
+  const platformIds = getCheckedPlatformIds();
+  if (platformIds.length === 0) {
+    setStatus("请至少勾选一个平台");
+    return;
+  }
+  currentMode = "fetchLinks";
+  setBusy(true);
+  resetStatuses();
+  setStatus("正在提取各平台最新文章链接…");
+
+  chrome.runtime
+    .sendMessage({ type: "PIPELINE_FETCH_LINKS", platformIds })
+    .then(async (resp) => {
+      setBusy(false);
+      if (!resp?.ok) {
+        setStatus("获取失败：" + (resp?.error || "未知错误"));
+        return;
+      }
+      await finishFetchLinks(resp.result);
+    })
+    .catch((err) => {
+      setBusy(false);
+      setStatus("获取失败：" + String(err));
+    });
+});
+
+async function finishFetchLinks(results) {
+  if (!Array.isArray(results)) return;
+  renderResults(results);
+  const okItems = results.filter((r) => r.ok && r.url && r.title);
+  if (okItems.length === 0) {
+    setStatus("未获取到任何文章链接，请确认已登录对应平台");
+    return;
+  }
+  const text = okItems.map((r) => `${r.url} ${r.title}\n`).join("");
+  const copied = await copyTextToClipboard(text);
+  const failedNames = results.filter((r) => !r.ok).map((r) => r.name || r.platform);
+  const suffix = failedNames.length > 0 ? `（未获取：${failedNames.join("、")}）` : "";
+  setStatus(
+    copied
+      ? `✅ 已复制 ${okItems.length} 条最新文章链接到剪贴板，请直接粘贴${suffix}`
+      : `已提取 ${okItems.length} 条链接，但写入剪贴板失败，请重试${suffix}`
+  );
+}
+
+async function copyTextToClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document["execCommand"]?.("copy") || false;
+    ta.remove();
+    return Boolean(ok);
+  }
+}
 
 // ---------- 进度处理 ----------
 function handleProgress(msg) {
@@ -206,9 +301,22 @@ function handleProgress(msg) {
         setStatus("③ 发布失败：" + (msg.error || ""));
       }
       break;
+    case "fetchLink":
+      if (msg.status === "start") {
+        setPlatformStatus(msg.platformId, "提取中", "busy");
+      } else if (msg.status === "done") {
+        setPlatformStatus(msg.platformId, "✅", "ok");
+      } else if (msg.status === "skip") {
+        setPlatformStatus(msg.platformId, "跳过", "");
+      } else {
+        setPlatformStatus(msg.platformId, "❌ 失败", "err");
+      }
+      break;
     case "done":
       setBusy(false);
-      renderResults(msg.results);
+      if (currentMode !== "fetchLinks") {
+        renderResults(msg.results);
+      }
       break;
   }
 }
@@ -218,16 +326,31 @@ function renderResults(results) {
   results.forEach((r) => {
     const el = getStatusEl(r.platform);
     if (!el) return;
+    if (r.skipped) {
+      el.textContent = "跳过";
+      el.className = "status";
+      if (r.error) el.title = r.error;
+      return;
+    }
     el.textContent = r.ok ? "✅" : "❌";
     el.className = "status " + (r.ok ? "ok" : "err");
     if (!r.ok && r.error) el.title = r.error;
   });
+  if (currentMode === "fetchLinks") return;
   const okCount = results.filter((r) => r.ok).length;
-  setStatus(
-    okCount === results.length
-      ? "④ 发布完成"
-      : `④ 发布完成：${okCount}/${results.length} 成功`
-  );
+  if (currentMode === "inspect") {
+    setStatus(
+      okCount === results.length
+        ? "巡检完成：全部可正常打开"
+        : `巡检完成：${okCount}/${results.length} 可正常打开`
+    );
+  } else {
+    setStatus(
+      okCount === results.length
+        ? "④ 发布完成"
+        : `④ 发布完成：${okCount}/${results.length} 成功`
+    );
+  }
 }
 
 function getStatusEl(platformId) {
@@ -256,7 +379,9 @@ function setStatus(text) {
 }
 
 function setBusy(busy) {
+  inspectBtn.disabled = busy;
   publishBtn.disabled = busy;
+  openListsBtn.disabled = busy;
   pickFileBtn.disabled = busy;
   titleInput.disabled = busy;
   markdownInput.disabled = busy;

@@ -35,10 +35,20 @@ function emitProgress(payload) {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   switch (msg.type) {
     case "PIPELINE_START":
-      runPipeline(msg)
+      withKeepAlive(() => runPipelineInner(msg))
         .then((result) => sendResponse({ ok: true, result }))
         .catch((err) => sendResponse({ ok: false, error: String(err) }));
       return true; // 异步响应
+    case "PIPELINE_INSPECT":
+      withKeepAlive(() => runInspect(msg))
+        .then((result) => sendResponse({ ok: true, result }))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    case "PIPELINE_FETCH_LINKS":
+      withKeepAlive(() => runFetchLatestLinks(msg))
+        .then((result) => sendResponse({ ok: true, result }))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
     case "PIPELINE_TEST":
       sendResponse({ ok: true, pong: Date.now() });
       return false;
@@ -47,22 +57,104 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 });
 
-async function runPipeline(args) {
+async function withKeepAlive(fn) {
   // MV3 service worker 空闲约 30s 会被 Chrome 杀掉；定期调用扩展 API 保活
   const keepAlive = setInterval(() => chrome.runtime.getPlatformInfo().catch(() => {}), 15000);
   try {
-    return await runPipelineInner(args);
+    return await fn();
   } finally {
     clearInterval(keepAlive);
   }
 }
 
+function getEnabledPlatforms(platformIds) {
+  return platformIds && platformIds.length > 0
+    ? PLATFORMS.filter((p) => platformIds.includes(p.id))
+    : PLATFORMS.filter((p) => p.enabled);
+}
+
+async function runInspect({ platformIds }) {
+  const enabled = getEnabledPlatforms(platformIds);
+  console.log("[pipeline] 巡检启动，平台:", enabled.map((p) => p.id).join(", "));
+  emitProgress({ event: "start", platforms: enabled.map((p) => ({ id: p.id, name: p.name })) });
+  const openRes = await openAndValidatePlatforms(enabled);
+  emitProgress({ event: "done", results: openRes.results });
+  return openRes.results;
+}
+
+async function runFetchLatestLinks({ platformIds }) {
+  const enabled = getEnabledPlatforms(platformIds);
+  const results = [];
+
+  for (const platform of enabled) {
+    if (!platform.articleListUrl || !platform.articleSelector) {
+      emitProgress({ event: "fetchLink", platformId: platform.id, status: "skip" });
+      results.push({ platform: platform.id, name: platform.name, ok: false, skipped: true, error: "暂不支持" });
+      continue;
+    }
+
+    emitProgress({ event: "fetchLink", platformId: platform.id, status: "start" });
+    try {
+      const tab = await chrome.tabs.create({ url: platform.articleListUrl, active: true });
+      await activateTab(tab.id);
+      if (platform.id === "wechat") {
+        await waitForTabComplete(tab.id, platform, "token=", WECHAT_LOAD_TIMEOUT);
+      } else {
+        await waitForTabComplete(tab.id, platform);
+      }
+
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: async ({ urlSelector, titleSelector, stripQuery }) => {
+          const deadline = Date.now() + 10000;
+          while (Date.now() < deadline) {
+            const urlEl = document.querySelector(urlSelector);
+            const titleEl = document.querySelector(titleSelector);
+            const rawUrl = (urlEl?.href || urlEl?.getAttribute("href") || "").trim();
+            const rawTitle = (titleEl?.innerText || titleEl?.textContent || "").trim().replace(/\s+/g, " ");
+            if (rawUrl && rawTitle) {
+              urlEl.style.border = "2px solid red";
+              urlEl.style.backgroundColor = "rgba(255, 0, 0, 0.6)";
+              urlEl.scrollIntoView({ block: "center", inline: "nearest" });
+              const finalUrl = stripQuery ? rawUrl.split("?")[0] : rawUrl;
+              return { ok: true, url: finalUrl, title: rawTitle };
+            }
+            await new Promise((r) => setTimeout(r, 400));
+          }
+          return { ok: false, error: "未找到最新文章元素（可能未登录或列表为空）" };
+        },
+        args: [
+          {
+            urlSelector: platform.articleSelector.url,
+            titleSelector: platform.articleSelector.title,
+            stripQuery: Boolean(platform.articleSelector.stripQuery)
+          }
+        ]
+      });
+
+      if (result?.ok) {
+        emitProgress({ event: "fetchLink", platformId: platform.id, status: "done" });
+        results.push({ platform: platform.id, name: platform.name, ok: true, url: result.url, title: result.title });
+      } else {
+        const errMsg = result?.error || "提取失败";
+        emitProgress({ event: "fetchLink", platformId: platform.id, status: "error", error: errMsg });
+        results.push({ platform: platform.id, name: platform.name, ok: false, error: errMsg });
+      }
+    } catch (err) {
+      const errMsg = err?.message || String(err);
+      emitProgress({ event: "fetchLink", platformId: platform.id, status: "error", error: errMsg });
+      results.push({ platform: platform.id, name: platform.name, ok: false, error: errMsg });
+    }
+    await sleep(BETWEEN_TABS_DELAY);
+  }
+
+  emitProgress({ event: "done", results });
+  return results;
+}
+
 async function runPipelineInner({ markdown, title, platformIds }) {
   const resolvedTitle = title || extractTitleFromMarkdown(markdown);
-  const enabled =
-    platformIds && platformIds.length > 0
-      ? PLATFORMS.filter((p) => platformIds.includes(p.id))
-      : PLATFORMS.filter((p) => p.enabled);
+  const enabled = getEnabledPlatforms(platformIds);
   console.log("[pipeline] 启动，平台:", enabled.map((p) => p.id).join(", "));
   emitProgress({ event: "start", platforms: enabled.map((p) => ({ id: p.id, name: p.name })) });
 
@@ -85,32 +177,14 @@ async function runPipelineInner({ markdown, title, platformIds }) {
     emitProgress({ event: "wemd", status: richHtml ? "done" : "error", error: richHtml ? undefined : "WeMD 排版失败" });
   }
 
-  const results = [];
-  const openedTargets = [];
-
   // 第一阶段：依次打开所有支持的平台发文页面（加载失败最多重试 2 次），校验发文 URL
-  const MAX_OPEN_RETRIES = 2;
-  for (const platform of enabled) {
-    let currentTabId = null;
-    const onTabRef = (id) => {
-      currentTabId = id;
-    };
-    emitProgress({ event: "open", platformId: platform.id, status: "start" });
-    try {
-      const landed = await openPlatformWithRetry(platform, onTabRef, MAX_OPEN_RETRIES);
-      openedTargets.push({ platform, tab: landed });
-      emitProgress({ event: "open", platformId: platform.id, status: "done" });
-      await sleep(BETWEEN_TABS_DELAY);
-    } catch (err) {
-      const errMsg = err?.message || String(err);
-      console.log(`[pipeline] ${platform.name} 打开发文页失败:`, errMsg);
-      emitProgress({ event: "open", platformId: platform.id, status: "error", error: errMsg });
-      await injectPageError(currentTabId, platform.name, errMsg);
-      results.push({ platform: platform.id, ok: false, error: errMsg });
-      emitProgress({ event: "done", results });
-      return results; // 停在出错的 tab 上，让用户处理后重新开始
-    }
+  const openRes = await openAndValidatePlatforms(enabled);
+  if (!openRes.ok) {
+    emitProgress({ event: "done", results: openRes.results });
+    return openRes.results; // 停在出错的 tab 上，让用户处理后重新开始
   }
+  const results = [];
+  const openedTargets = openRes.openedTargets;
 
   // 第二阶段：逐个激活平台 tab，使用已保存的 Markdown 或内联样式 HTML 副本粘贴
   let lastActivatedTabId = null;
@@ -172,6 +246,35 @@ async function runPipelineInner({ markdown, title, platformIds }) {
   console.log("[pipeline] 全部完成:", results);
   emitProgress({ event: "done", results });
   return results;
+}
+
+async function openAndValidatePlatforms(enabled) {
+  const results = [];
+  const openedTargets = [];
+  const MAX_OPEN_RETRIES = 2;
+
+  for (const platform of enabled) {
+    let currentTabId = null;
+    const onTabRef = (id) => {
+      currentTabId = id;
+    };
+    emitProgress({ event: "open", platformId: platform.id, status: "start" });
+    try {
+      const landed = await openPlatformWithRetry(platform, onTabRef, MAX_OPEN_RETRIES);
+      openedTargets.push({ platform, tab: landed });
+      results.push({ platform: platform.id, ok: true });
+      emitProgress({ event: "open", platformId: platform.id, status: "done" });
+      await sleep(BETWEEN_TABS_DELAY);
+    } catch (err) {
+      const errMsg = err?.message || String(err);
+      console.log(`[pipeline] ${platform.name} 打开发文页失败:`, errMsg);
+      emitProgress({ event: "open", platformId: platform.id, status: "error", error: errMsg });
+      await injectPageError(currentTabId, platform.name, errMsg);
+      results.push({ platform: platform.id, ok: false, error: errMsg });
+      return { ok: false, openedTargets, results };
+    }
+  }
+  return { ok: true, openedTargets, results };
 }
 
 // ==================== 页面提示条注入 ====================
