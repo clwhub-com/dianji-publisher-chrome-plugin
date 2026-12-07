@@ -13,7 +13,6 @@
     "tabs",
     "scripting",
     "storage",
-    "clipboardRead",
     "clipboardWrite",
     "sidePanel"
   ],

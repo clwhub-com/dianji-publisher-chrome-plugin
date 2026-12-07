@@ -172,20 +172,7 @@
     }
     btn.click();
 
-    await sleep(1000);
-
-    try {
-      const items = await navigator.clipboard.read();
-      for (const item of items) {
-        if (item.types.includes("text/html")) {
-          const blob = await item.getType("text/html");
-          return { ok: true, html: await blob.text() };
-        }
-      }
-      return { ok: false, error: "剪贴板中没有 HTML（wemd 复制可能失败）" };
-    } catch (err) {
-      return { ok: false, error: "读取剪贴板失败: " + String(err) };
-    }
+    return { ok: true, clicked: true };
   }
 
   function findWemdEditor() {

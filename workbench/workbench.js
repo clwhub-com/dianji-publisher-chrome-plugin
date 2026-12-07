@@ -284,13 +284,18 @@ testWemdBtn.addEventListener("click", () => {
 
   chrome.runtime
     .sendMessage({ type: "PIPELINE_TEST_WEMD", markdown })
-    .then((resp) => {
+    .then(async (resp) => {
       setBusy(false);
       if (!resp?.ok) {
         setStatus("❌ WeMD 复制测试失败：" + (resp?.error || "未知错误"));
         return;
       }
-      setStatus(`✅ WeMD 复制成功（HTML 长度：${resp.htmlLength}）`);
+      try {
+        await copyHtmlToClipboard(resp.html);
+        setStatus(`✅ WeMD 复制成功并已写入系统剪贴板（HTML 长度：${resp.htmlLength}）`);
+      } catch (err) {
+        setStatus(`⚠️ WeMD 复制成功（HTML 长度：${resp.htmlLength}），但写入剪贴板失败：${err?.message || String(err)}`);
+      }
     })
     .catch((err) => {
       setBusy(false);
@@ -315,6 +320,18 @@ async function finishFetchLinks(results) {
       ? `✅ 已复制 ${okItems.length} 条最新文章链接到剪贴板，请直接粘贴${suffix}`
       : `已提取 ${okItems.length} 条链接，但写入剪贴板失败，请重试${suffix}`
   );
+}
+
+async function copyHtmlToClipboard(html) {
+  const tmp = document.createElement("div");
+  tmp.innerHTML = html;
+  const plainText = tmp.textContent || "";
+  await navigator.clipboard.write([
+    new ClipboardItem({
+      "text/html": new Blob([html], { type: "text/html" }),
+      "text/plain": new Blob([plainText], { type: "text/plain" })
+    })
+  ]);
 }
 
 async function copyTextToClipboard(text) {
