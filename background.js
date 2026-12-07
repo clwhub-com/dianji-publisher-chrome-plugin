@@ -24,7 +24,105 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 });
 
+const PIPELINE_STATE_KEY = "pipelineState";
+let pipelineState = {
+  running: false,
+  mode: "publish",
+  statusText: "",
+  platforms: {}
+};
+
+function savePipelineState() {
+  chrome.storage.local.set({ [PIPELINE_STATE_KEY]: pipelineState }).catch(() => {});
+}
+
+function updatePipelineStateFromProgress(payload) {
+  switch (payload.event) {
+    case "start":
+      pipelineState.running = true;
+      pipelineState.platforms = {};
+      break;
+    case "wemd":
+      if (payload.status === "check") pipelineState.statusText = "① 检测 WeMD 剪贴板权限…";
+      else if (payload.status === "start") pipelineState.statusText = "① WeMD 排版中…";
+      else if (payload.status === "done") {
+        pipelineState.statusText =
+          pipelineState.mode === "inspect" ? "巡检发文页面能否正常打开…" : "② 巡检发文页面能否正常打开…";
+      } else {
+        pipelineState.statusText = payload.error || "① WeMD 排版失败";
+      }
+      break;
+    case "open":
+      if (payload.status === "start") {
+        pipelineState.platforms[payload.platformId] = { text: "打开中", cls: "busy" };
+        pipelineState.statusText = "② 巡检发文页面能否正常打开…";
+      } else if (payload.status === "done") {
+        pipelineState.platforms[payload.platformId] = { text: "已打开", cls: "" };
+      } else {
+        pipelineState.platforms[payload.platformId] = { text: "❌ 打开失败", cls: "err", title: payload.error || "" };
+        pipelineState.statusText = "② 巡检失败：" + (payload.error || "");
+      }
+      break;
+    case "paste":
+      if (payload.status === "start") {
+        pipelineState.platforms[payload.platformId] = { text: "粘贴中", cls: "busy" };
+        pipelineState.statusText = "③ 发布文章中…";
+      } else if (payload.status === "done") {
+        pipelineState.platforms[payload.platformId] = { text: "✅", cls: "ok" };
+      } else {
+        pipelineState.platforms[payload.platformId] = { text: "❌ 失败", cls: "err", title: payload.error || "" };
+        pipelineState.statusText = "③ 发布失败：" + (payload.error || "");
+      }
+      break;
+    case "fetchLink":
+      if (payload.status === "start") {
+        pipelineState.platforms[payload.platformId] = { text: "提取中", cls: "busy" };
+      } else if (payload.status === "done") {
+        pipelineState.platforms[payload.platformId] = { text: "✅", cls: "ok" };
+      } else if (payload.status === "skip") {
+        pipelineState.platforms[payload.platformId] = { text: "跳过", cls: "" };
+      } else {
+        pipelineState.platforms[payload.platformId] = { text: "❌ 失败", cls: "err" };
+      }
+      break;
+    case "aborted":
+      pipelineState.running = false;
+      pipelineState.statusText = "已停止";
+      break;
+    case "done":
+      pipelineState.running = false;
+      if (Array.isArray(payload.results)) {
+        payload.results.forEach((r) => {
+          if (r.skipped) {
+            pipelineState.platforms[r.platform] = { text: "跳过", cls: "", title: r.error || "" };
+          } else {
+            pipelineState.platforms[r.platform] = {
+              text: r.ok ? "✅" : "❌",
+              cls: r.ok ? "ok" : "err",
+              title: !r.ok && r.error ? r.error : ""
+            };
+          }
+        });
+        const okCount = payload.results.filter((r) => r.ok).length;
+        if (pipelineState.mode === "inspect") {
+          pipelineState.statusText =
+            okCount === payload.results.length
+              ? "巡检完成：全部可正常打开"
+              : `巡检完成：${okCount}/${payload.results.length} 可正常打开`;
+        } else if (pipelineState.mode === "publish") {
+          pipelineState.statusText =
+            okCount === payload.results.length
+              ? "④ 发布完成"
+              : `④ 发布完成：${okCount}/${payload.results.length} 成功`;
+        }
+      }
+      break;
+  }
+  savePipelineState();
+}
+
 function emitProgress(payload) {
+  updatePipelineStateFromProgress(payload);
   if (pipelinePort) {
     try {
       pipelinePort.postMessage({ type: "PIPELINE_PROGRESS", ...payload });
@@ -32,28 +130,82 @@ function emitProgress(payload) {
   }
 }
 
+let activeRunController = null;
+
+class PipelineAbortedError extends Error {
+  constructor() {
+    super("用户已手动停止");
+    this.name = "PipelineAbortedError";
+  }
+}
+
+function checkAborted() {
+  if (activeRunController?.signal.aborted) {
+    throw new PipelineAbortedError();
+  }
+}
+
+function onAbortSignal(cleanup, reject) {
+  const signal = activeRunController?.signal;
+  if (!signal) return () => {};
+  if (signal.aborted) {
+    cleanup();
+    reject(new PipelineAbortedError());
+    return () => {};
+  }
+  const handler = () => {
+    cleanup();
+    reject(new PipelineAbortedError());
+  };
+  signal.addEventListener("abort", handler, { once: true });
+  return () => signal.removeEventListener("abort", handler);
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  const formatErr = (err) => ({
+    ok: false,
+    aborted: err?.name === "PipelineAbortedError",
+    error: err?.message || String(err)
+  });
+
   switch (msg.type) {
     case "PIPELINE_START":
-      withKeepAlive(() => runPipelineInner(msg))
+      withKeepAlive(() => runPipelineInner(msg), "publish")
         .then((result) => sendResponse({ ok: true, result }))
-        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+        .catch((err) => sendResponse(formatErr(err)));
       return true; // 异步响应
     case "PIPELINE_INSPECT":
-      withKeepAlive(() => runInspect(msg))
+      withKeepAlive(() => runInspect(msg), "inspect")
         .then((result) => sendResponse({ ok: true, result }))
-        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+        .catch((err) => sendResponse(formatErr(err)));
       return true;
     case "PIPELINE_FETCH_LINKS":
-      withKeepAlive(() => runFetchLatestLinks(msg))
+      withKeepAlive(() => runFetchLatestLinks(msg), "fetchLinks")
         .then((result) => sendResponse({ ok: true, result }))
-        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+        .catch((err) => sendResponse(formatErr(err)));
       return true;
     case "PIPELINE_TEST_WEMD":
-      withKeepAlive(() => runTestWemd(msg))
+      withKeepAlive(() => runTestWemd(msg), "testWemd")
         .then((result) => sendResponse(result))
-        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+        .catch((err) => sendResponse(formatErr(err)));
       return true;
+    case "PIPELINE_GET_STATE":
+      if (pipelineState.running || pipelineState.statusText || Object.keys(pipelineState.platforms).length > 0) {
+        sendResponse({ ok: true, state: pipelineState });
+        return false;
+      }
+      chrome.storage.local
+        .get(PIPELINE_STATE_KEY)
+        .then((data) => sendResponse({ ok: true, state: data[PIPELINE_STATE_KEY] || pipelineState }))
+        .catch(() => sendResponse({ ok: true, state: pipelineState }));
+      return true;
+    case "PIPELINE_ABORT":
+      if (activeRunController && !activeRunController.signal.aborted) {
+        activeRunController.abort();
+        emitProgress({ event: "aborted" });
+      }
+      sendResponse({ ok: true });
+      return false;
     case "PIPELINE_TEST":
       sendResponse({ ok: true, pong: Date.now() });
       return false;
@@ -62,13 +214,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 });
 
-async function withKeepAlive(fn) {
+async function withKeepAlive(fn, mode = "publish") {
   // MV3 service worker 空闲约 30s 会被 Chrome 杀掉；定期调用扩展 API 保活
+  activeRunController = new AbortController();
+  pipelineState.mode = mode;
+  pipelineState.running = true;
+  savePipelineState();
   const keepAlive = setInterval(() => chrome.runtime.getPlatformInfo().catch(() => {}), 15000);
   try {
     return await fn();
+  } catch (err) {
+    if (err?.name !== "PipelineAbortedError") {
+      pipelineState.statusText = (mode === "inspect" ? "巡检失败：" : "失败：") + (err?.message || String(err));
+    }
+    throw err;
   } finally {
     clearInterval(keepAlive);
+    activeRunController = null;
+    if (pipelineState.running) {
+      pipelineState.running = false;
+      savePipelineState();
+    }
   }
 }
 
@@ -222,6 +388,7 @@ async function runPipelineInner({ markdown, title, platformIds }) {
   // 第二阶段：逐个激活平台 tab，使用已保存的 Markdown 或内联样式 HTML 副本粘贴
   let lastActivatedTabId = null;
   for (const { platform, tab } of openedTargets) {
+    checkAborted();
     try {
       const pasteHtml = !platform.supportsMarkdown ? richHtml : undefined;
 
@@ -234,6 +401,7 @@ async function runPipelineInner({ markdown, title, platformIds }) {
       const retryDelay = platform.id === "wechat" ? 1500 : 2000;
       let resp = null;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        checkAborted();
         resp = await chrome.tabs.sendMessage(tab.id, {
           type: "PIPELINE_PASTE",
           markdown,
@@ -260,6 +428,7 @@ async function runPipelineInner({ markdown, title, platformIds }) {
       await chrome.tabs.update(tab.id, { active: true });
       await sleep(BETWEEN_TABS_DELAY);
     } catch (err) {
+      if (err?.name === "PipelineAbortedError") throw err;
       const errMsg = err?.message || String(err);
       console.log(`[pipeline] ${platform.name} 粘贴失败:`, errMsg);
       emitProgress({ event: "paste", platformId: platform.id, status: "error", error: errMsg });
@@ -287,6 +456,7 @@ async function openAndValidatePlatforms(enabled) {
   const MAX_OPEN_RETRIES = 2;
 
   for (const platform of enabled) {
+    checkAborted();
     let currentTabId = null;
     const onTabRef = (id) => {
       currentTabId = id;
@@ -313,6 +483,7 @@ async function openAndValidatePlatforms(enabled) {
       emitProgress({ event: "open", platformId: platform.id, status: "done" });
       await sleep(BETWEEN_TABS_DELAY);
     } catch (err) {
+      if (err?.name === "PipelineAbortedError") throw err;
       const errMsg = err?.message || String(err);
       console.log(`[pipeline] ${platform.name} 打开发文页失败:`, errMsg);
       emitProgress({ event: "open", platformId: platform.id, status: "error", error: errMsg });
@@ -538,6 +709,7 @@ function waitForTabToken(tabId, platform, timeout = WECHAT_LOAD_TIMEOUT) {
   return new Promise((resolve, reject) => {
     let lastUrl = "";
     let lastStatus = "";
+    let unsubAbort = () => {};
     const pollTimer = setInterval(check, 1000);
     const timeoutTimer = setTimeout(() => {
       cleanup();
@@ -548,6 +720,7 @@ function waitForTabToken(tabId, platform, timeout = WECHAT_LOAD_TIMEOUT) {
       clearInterval(pollTimer);
       clearTimeout(timeoutTimer);
       chrome.tabs.onUpdated.removeListener(listener);
+      unsubAbort();
     }
 
     async function check() {
@@ -568,6 +741,7 @@ function waitForTabToken(tabId, platform, timeout = WECHAT_LOAD_TIMEOUT) {
       check();
     }
 
+    unsubAbort = onAbortSignal(cleanup, reject);
     chrome.tabs.onUpdated.addListener(listener);
     check();
   });
@@ -591,6 +765,7 @@ function waitForWechatEditorReady(tabId, platform) {
     let loadingGraceTimer = null;
     let lastUrl = "";
     let lastStatus = "";
+    let unsubAbort = () => {};
 
     const pollTimer = setInterval(check, 1500);
     const timeoutTimer = setTimeout(() => {
@@ -604,6 +779,7 @@ function waitForWechatEditorReady(tabId, platform) {
       if (settleTimer) clearTimeout(settleTimer);
       if (loadingGraceTimer) clearTimeout(loadingGraceTimer);
       chrome.tabs.onUpdated.removeListener(listener);
+      unsubAbort();
     }
 
     async function check() {
@@ -646,6 +822,7 @@ function waitForWechatEditorReady(tabId, platform) {
       if (updatedTabId !== tabId) return;
       check();
     }
+    unsubAbort = onAbortSignal(cleanup, reject);
     chrome.tabs.onUpdated.addListener(listener);
     check();
   });
@@ -788,18 +965,24 @@ function reloadAndWait(tabId, platform, urlIncludes, timeout = TAB_LOAD_TIMEOUT)
 function waitAfterAction(tabId, actionFn, platform, urlIncludes, timeout = TAB_LOAD_TIMEOUT) {
   return new Promise((resolve, reject) => {
     let sawLoading = false;
+    let unsubAbort = () => {};
     const timer = setTimeout(() => {
-      chrome.tabs.onUpdated.removeListener(listener);
+      cleanup();
       reject(new Error(`${platform.name} 页面加载超时`));
     }, timeout);
+
+    function cleanup() {
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(listener);
+      unsubAbort();
+    }
 
     async function maybeResolve() {
       if (!sawLoading) return;
       try {
         const t = await chrome.tabs.get(tabId);
         if (t.status === "complete" && (!urlIncludes || (t.url || "").includes(urlIncludes))) {
-          clearTimeout(timer);
-          chrome.tabs.onUpdated.removeListener(listener);
+          cleanup();
           resolve();
         }
       } catch {}
@@ -815,13 +998,13 @@ function waitAfterAction(tabId, actionFn, platform, urlIncludes, timeout = TAB_L
       }
     }
 
+    unsubAbort = onAbortSignal(cleanup, reject);
     chrome.tabs.onUpdated.addListener(listener);
     Promise.resolve()
       .then(actionFn)
       .then(() => maybeResolve())
       .catch((err) => {
-        clearTimeout(timer);
-        chrome.tabs.onUpdated.removeListener(listener);
+        cleanup();
         reject(err);
       });
   });
@@ -829,10 +1012,17 @@ function waitAfterAction(tabId, actionFn, platform, urlIncludes, timeout = TAB_L
 
 function waitForTabComplete(tabId, platform, urlIncludes, timeout = TAB_LOAD_TIMEOUT) {
   return new Promise((resolve, reject) => {
+    let unsubAbort = () => {};
     const timer = setTimeout(() => {
-      chrome.tabs.onUpdated.removeListener(listener);
+      cleanup();
       reject(new Error(`${platform.name} 页面加载超时`));
     }, timeout);
+
+    function cleanup() {
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(listener);
+      unsubAbort();
+    }
 
     async function satisfied() {
       const t = await chrome.tabs.get(tabId);
@@ -842,8 +1032,7 @@ function waitForTabComplete(tabId, platform, urlIncludes, timeout = TAB_LOAD_TIM
     async function maybeResolve() {
       try {
         if (await satisfied()) {
-          clearTimeout(timer);
-          chrome.tabs.onUpdated.removeListener(listener);
+          cleanup();
           resolve();
         }
       } catch {}
@@ -853,11 +1042,24 @@ function waitForTabComplete(tabId, platform, urlIncludes, timeout = TAB_LOAD_TIM
       if (updatedTabId !== tabId) return;
       maybeResolve();
     }
+    unsubAbort = onAbortSignal(cleanup, reject);
     chrome.tabs.onUpdated.addListener(listener);
     maybeResolve();
   });
 }
 
 function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
+  checkAborted();
+  return new Promise((resolve, reject) => {
+    const signal = activeRunController?.signal;
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    function onAbort() {
+      clearTimeout(timer);
+      reject(new PipelineAbortedError());
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }

@@ -5,6 +5,7 @@ const markdownInput = document.getElementById("markdown");
 const platformsUl = document.getElementById("platforms");
 const inspectBtn = document.getElementById("inspect");
 const publishBtn = document.getElementById("publish");
+const stopBtn = document.getElementById("stop");
 const openListsBtn = document.getElementById("openLists");
 const testWemdBtn = document.getElementById("testWemd");
 const pickFileBtn = document.getElementById("pickFile");
@@ -74,11 +75,33 @@ async function restoreDraft() {
   }
 }
 
+async function restorePipelineState() {
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: "PIPELINE_GET_STATE" }).catch(() => null);
+    const state =
+      resp?.state || (await chrome.storage.local.get("pipelineState").catch(() => ({}))).pipelineState;
+    if (!state) return;
+    if (state.mode) currentMode = state.mode;
+    if (state.platforms && typeof state.platforms === "object") {
+      Object.entries(state.platforms).forEach(([id, info]) => {
+        setPlatformStatus(id, info.text || "", info.cls || "");
+        if (info.cls === "err" && info.title) {
+          const el = getStatusEl(id);
+          if (el) el.title = info.title;
+        }
+      });
+    }
+    if (state.statusText) setStatus(state.statusText);
+    setBusy(Boolean(state.running));
+  } catch {}
+}
+
 platformsUl.addEventListener("change", (e) => {
   if (e.target && e.target.matches('input[type="checkbox"]')) saveDraft();
 });
 titleInput.addEventListener("input", scheduleSaveDraft);
 restoreDraft();
+restorePipelineState();
 
 // ---------- 进度通道（Port 长连接，断线自动重连） ----------
 // side panel 打开后 service worker 若在空闲期被回收，Port 会静默断开，
@@ -195,6 +218,11 @@ publishBtn.addEventListener("click", () => {
     .sendMessage({ type: "PIPELINE_START", markdown, title, platformIds })
     .then((resp) => {
       // 兜底：即使 Port 中途断开、进度推送丢失，也用最终响应把界面落到完成态
+      if (resp?.aborted) {
+        setBusy(false);
+        setStatus("已停止");
+        return;
+      }
       if (!resp?.ok) {
         setBusy(false);
         setStatus("发文失败：" + (resp?.error || "未知错误"));
@@ -207,6 +235,13 @@ publishBtn.addEventListener("click", () => {
       setBusy(false);
       setStatus("启动失败：" + String(err));
     });
+});
+
+// ---------- 停止 ----------
+stopBtn.addEventListener("click", () => {
+  stopBtn.disabled = true;
+  setStatus("正在停止…");
+  chrome.runtime.sendMessage({ type: "PIPELINE_ABORT" }).catch(() => {});
 });
 
 // ---------- 获取最新文章链接（打开各平台文章列表页并提取最新文章写入剪贴板） ----------
@@ -347,6 +382,10 @@ function handleProgress(msg) {
         setPlatformStatus(msg.platformId, "❌ 失败", "err");
       }
       break;
+    case "aborted":
+      setBusy(false);
+      setStatus("已停止");
+      break;
     case "done":
       setBusy(false);
       if (currentMode !== "fetchLinks") {
@@ -416,6 +455,7 @@ function setStatus(text) {
 function setBusy(busy) {
   inspectBtn.disabled = busy;
   publishBtn.disabled = busy;
+  stopBtn.disabled = !busy;
   openListsBtn.disabled = busy;
   testWemdBtn.disabled = busy;
   pickFileBtn.disabled = busy;

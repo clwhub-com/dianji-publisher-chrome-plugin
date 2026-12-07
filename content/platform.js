@@ -573,9 +573,6 @@
     return { ok: false, error: `不支持的${platformName}编辑器类型: ${editor.tagName}` };
   }
 
-    return { ok: false, error: `${platformName}富文本 HTML 写入失败` };
-  }
-
   async function pasteRichHtml(editor, { html, label, platformName }) {
     if (!html) {
       return { ok: false, error: `${platformName}需要富文本 HTML，但未获取到排版结果` };

@@ -45,7 +45,11 @@
     }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
     .primary { background: #6366f1; color: #fff; }
+    .danger { background: #dc2626; color: #fff; }
     .ghost { background: #2a2a3d; color: #cbd5e1; border: 1px solid #3a3a4f; }
+    .publish-row { display: flex; gap: 8px; }
+    .publish-row .primary { flex: 1; }
+    .publish-row .danger { width: 84px; }
     details.more-tools {
       border: 1px solid #3a3a4f;
       border-radius: 8px;
@@ -83,7 +87,10 @@
     <ul id="platforms" class="platform-list"></ul>
   </div>
 
-  <button id="publish" class="primary">发 文</button>
+  <div class="publish-row">
+    <button id="publish" class="primary">发 文</button>
+    <button id="stop" class="danger" disabled>停 止</button>
+  </div>
   <button id="openLists" class="ghost">获取最新文章链接</button>
 
   <details class="more-tools">
