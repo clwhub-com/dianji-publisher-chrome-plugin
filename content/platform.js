@@ -16,6 +16,18 @@
       sendResponse({ ok: true });
       return false;
     }
+    if (msg.type === "CHECK_SITE_PERMISSIONS") {
+      checkSitePermissions(msg)
+        .then((r) => sendResponse(r))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+    if (msg.type === "WEMD_CHECK_CLIPBOARD") {
+      checkSitePermissions({ siteName: "WeMD", permissions: ["clipboard-read", "clipboard-write"] })
+        .then((r) => sendResponse(r))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
     if (msg.type === "WEMD_FILL") {
       doFillWemd(msg)
         .then((r) => sendResponse(r))
@@ -81,6 +93,63 @@
     banner.appendChild(header);
     banner.appendChild(body);
     (document.body || document.documentElement).appendChild(banner);
+  }
+
+  // ==================== 网站权限通用校验 ====================
+
+  const PERMISSION_LABELS = {
+    "clipboard-read": "剪贴板读取",
+    "clipboard-write": "剪贴板写入"
+  };
+
+  async function checkSitePermissions({ siteName = location.hostname, permissions = [] } = {}) {
+    if (permissions.length === 0) {
+      return { ok: true };
+    }
+
+    const needsClipboard = permissions.some((p) => p.startsWith("clipboard-"));
+    if (needsClipboard && !navigator.clipboard) {
+      return { ok: false, error: `${siteName} 当前页面不支持剪贴板 API（navigator.clipboard 不可用）` };
+    }
+
+    if (navigator.permissions?.query) {
+      for (const name of permissions) {
+        try {
+          const status = await navigator.permissions.query({ name });
+          if (status.state !== "granted") {
+            const isDenied = status.state === "denied";
+            const label = PERMISSION_LABELS[name] || name;
+            return {
+              ok: false,
+              permissionDenied: true,
+              shouldPrompt: !isDenied,
+              missingPermission: name,
+              error: isDenied
+                ? `${siteName} (${location.origin}) 的${label}权限（${name}）已被禁止。请点击浏览器地址栏左侧图标将「剪贴板」设为「允许」后重试`
+                : `${siteName} (${location.origin}) 尚未授予${label}权限（${name}）。请在弹出的授权窗口中点击「允许」通过授权；若未弹出，请点击地址栏左侧图标将「剪贴板」设为「允许」后重试`
+            };
+          }
+        } catch {
+          // 部分环境可能不支持某项 permissions.query 名称，继续后续校验
+        }
+      }
+    }
+
+    if (permissions.includes("clipboard-read")) {
+      try {
+        await navigator.clipboard.read();
+      } catch (err) {
+        return {
+          ok: false,
+          permissionDenied: true,
+          shouldPrompt: true,
+          missingPermission: "clipboard-read",
+          error: `${siteName} 剪贴板读取权限未授权或被阻止（${err?.message || String(err)}）。请在弹出的授权窗口中点击「允许」通过授权，或检查地址栏左侧权限设置`
+        };
+      }
+    }
+
+    return { ok: true };
   }
 
   // ==================== WeMD 排版预处理 ====================
@@ -439,25 +508,21 @@
     execCmd(doc, "selectAll");
     execCmd(doc, "delete");
 
-    if (html) {
-      const dt = new DataTransfer();
-      dt.setData("text/html", html);
-      dt.setData("text/plain", markdown);
-      body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
-      if (!body.textContent.trim()) {
-        body.innerHTML = html;
-        body.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-      return { ok: true, method: "wechat-html", titleFilled };
+    if (!html) {
+      return { ok: false, error: "公众号需要富文本 HTML，但未获取到排版结果" };
     }
 
     const dt = new DataTransfer();
+    dt.setData("text/html", html);
     dt.setData("text/plain", markdown);
     body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
     if (!body.textContent.trim()) {
-      execCmd(doc, "insertText", markdown);
+      body.innerHTML = html;
+      body.dispatchEvent(new Event("input", { bubbles: true }));
     }
-    return { ok: true, method: "wechat-plain", titleFilled };
+    return body.textContent.trim()
+      ? { ok: true, method: "wechat-html", titleFilled }
+      : { ok: false, error: "公众号富文本 HTML 写入失败" };
   }
 
   function findWechatBody() {
@@ -508,7 +573,14 @@
     return { ok: false, error: `不支持的${platformName}编辑器类型: ${editor.tagName}` };
   }
 
-  async function pasteRichHtml(editor, { html, markdown, label, platformName }) {
+    return { ok: false, error: `${platformName}富文本 HTML 写入失败` };
+  }
+
+  async function pasteRichHtml(editor, { html, label, platformName }) {
+    if (!html) {
+      return { ok: false, error: `${platformName}需要富文本 HTML，但未获取到排版结果` };
+    }
+
     const doc = editor.ownerDocument || document;
     editor.focus();
     await sleep(100);
@@ -518,71 +590,57 @@
       await sleep(50);
     }
 
-    if (html) {
-      const tmp = document.createElement("div");
-      tmp.innerHTML = html;
-      const plainText = tmp.textContent || "";
+    const tmp = document.createElement("div");
+    tmp.innerHTML = html;
+    const plainText = tmp.textContent || "";
 
-      // 1) 优先走真实系统剪贴板 + 原生 paste（与手动 Cmd+V 行为一致）
-      try {
-        await navigator.clipboard.write([
-          new ClipboardItem({
-            "text/html": new Blob([html], { type: "text/html" }),
-            "text/plain": new Blob([plainText], { type: "text/plain" })
-          })
-        ]);
-        editor.focus();
-        await sleep(80);
-        const nativeOk = execCmd(doc, "paste");
-        await sleep(600);
-        if (nativeOk || getEditorText(editor).trim()) {
-          console.log(`[pomo] ${platformName}通过原生剪贴板 paste 写入成功, nativeOk=`, nativeOk);
-          return { ok: true, method: `${label}-native-paste` };
-        }
-      } catch (err) {
-        console.warn(`[pomo] ${platformName}原生剪贴板 paste 失败，尝试合成事件兜底:`, err);
-      }
-
-      // 2) 合成 ClipboardEvent("paste")
-      const dt = new DataTransfer();
-      dt.setData("text/html", html);
-      dt.setData("text/plain", plainText);
+    // 1) 优先走真实系统剪贴板 + 原生 paste（与手动 Cmd+V 行为一致）
+    try {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          "text/html": new Blob([html], { type: "text/html" }),
+          "text/plain": new Blob([plainText], { type: "text/plain" })
+        })
+      ]);
       editor.focus();
       await sleep(80);
-      editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      const nativeOk = execCmd(doc, "paste");
       await sleep(600);
-      if (getEditorText(editor).trim()) {
-        console.log(`[pomo] ${platformName}通过 paste-event 写入成功`);
-        return { ok: true, method: `${label}-paste-event` };
+      if (nativeOk || getEditorText(editor).trim()) {
+        console.log(`[pomo] ${platformName}通过原生剪贴板 paste 写入成功, nativeOk=`, nativeOk);
+        return { ok: true, method: `${label}-native-paste` };
       }
-
-      // 3) insertHTML 兜底
-      execCmd(doc, "insertHTML", html);
-      await sleep(300);
-      if (getEditorText(editor).trim()) {
-        console.log(`[pomo] ${platformName}通过 execCommand insertHTML 写入成功`);
-        return { ok: true, method: `${label}-execCommand-insertHTML` };
-      }
-
-      // 4) innerHTML 最终兜底
-      editor.innerHTML = html;
-      editor.dispatchEvent(new Event("input", { bubbles: true }));
-      return getEditorText(editor).trim()
-        ? { ok: true, method: `${label}-innerHTML` }
-        : { ok: false, error: `${platformName}富文本 HTML 写入失败` };
+    } catch (err) {
+      console.warn(`[pomo] ${platformName}原生剪贴板 paste 失败，尝试合成事件:`, err);
     }
 
+    // 2) 合成 ClipboardEvent("paste")
     const dt = new DataTransfer();
-    dt.setData("text/plain", markdown);
+    dt.setData("text/html", html);
+    dt.setData("text/plain", plainText);
+    editor.focus();
+    await sleep(80);
     editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
-    await sleep(150);
-
-    if (!getEditorText(editor).trim()) {
-      execCmd(doc, "insertText", markdown);
+    await sleep(600);
+    if (getEditorText(editor).trim()) {
+      console.log(`[pomo] ${platformName}通过 paste-event 写入成功`);
+      return { ok: true, method: `${label}-paste-event` };
     }
+
+    // 3) insertHTML
+    execCmd(doc, "insertHTML", html);
+    await sleep(300);
+    if (getEditorText(editor).trim()) {
+      console.log(`[pomo] ${platformName}通过 execCommand insertHTML 写入成功`);
+      return { ok: true, method: `${label}-execCommand-insertHTML` };
+    }
+
+    // 4) innerHTML
+    editor.innerHTML = html;
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
     return getEditorText(editor).trim()
-      ? { ok: true, method: `${label}-plain` }
-      : { ok: false, error: `${platformName}正文写入失败` };
+      ? { ok: true, method: `${label}-innerHTML` }
+      : { ok: false, error: `${platformName}富文本 HTML 写入失败` };
   }
 
   function collapseSelectionToEnd(editor) {

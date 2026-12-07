@@ -46,6 +46,20 @@
     button:disabled { opacity: 0.5; cursor: not-allowed; }
     .primary { background: #6366f1; color: #fff; }
     .ghost { background: #2a2a3d; color: #cbd5e1; border: 1px solid #3a3a4f; }
+    details.more-tools {
+      border: 1px solid #3a3a4f;
+      border-radius: 8px;
+      padding: 8px 10px;
+      background: #252536;
+    }
+    details.more-tools summary {
+      cursor: pointer;
+      font-size: 12px;
+      color: #9aa0b0;
+      user-select: none;
+    }
+    details.more-tools[open] summary { margin-bottom: 8px; }
+    .more-tools-body { display: flex; flex-direction: column; gap: 8px; }
     #status { font-size: 12px; color: #a5b4fc; min-height: 16px; line-height: 1.5; word-break: break-all; }
   </style>
 </head>
@@ -69,9 +83,16 @@
     <ul id="platforms" class="platform-list"></ul>
   </div>
 
-  <button id="inspect" class="ghost">巡检发文页</button>
   <button id="publish" class="primary">发 文</button>
   <button id="openLists" class="ghost">获取最新文章链接</button>
+
+  <details class="more-tools">
+    <summary>调试与巡检工具</summary>
+    <div class="more-tools-body">
+      <button id="inspect" class="ghost">巡检发文页</button>
+      <button id="testWemd" class="ghost">测试 WeMD 复制</button>
+    </div>
+  </details>
 
   <div id="status"></div>
 

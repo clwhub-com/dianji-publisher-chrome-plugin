@@ -6,6 +6,7 @@ const platformsUl = document.getElementById("platforms");
 const inspectBtn = document.getElementById("inspect");
 const publishBtn = document.getElementById("publish");
 const openListsBtn = document.getElementById("openLists");
+const testWemdBtn = document.getElementById("testWemd");
 const pickFileBtn = document.getElementById("pickFile");
 const mdFileInput = document.getElementById("mdFile");
 const statusEl = document.getElementById("status");
@@ -143,7 +144,11 @@ inspectBtn.addEventListener("click", () => {
   currentMode = "inspect";
   setBusy(true);
   resetStatuses();
-  setStatus("巡检发文页面能否正常打开…");
+  const needsWemd = platformIds.some((id) => {
+    const p = PLATFORMS.find((x) => x.id === id);
+    return p && !p.supportsMarkdown;
+  });
+  setStatus(needsWemd ? "① 检测 WeMD 剪贴板权限…" : "巡检发文页面能否正常打开…");
 
   chrome.runtime
     .sendMessage({ type: "PIPELINE_INSPECT", platformIds })
@@ -184,7 +189,7 @@ publishBtn.addEventListener("click", () => {
     const p = PLATFORMS.find((x) => x.id === id);
     return p && !p.supportsMarkdown;
   });
-  setStatus(needsWemd ? "① WeMD 排版中…" : "② 巡检发文页面能否正常打开…");
+  setStatus(needsWemd ? "① 检测 WeMD 剪贴板权限…" : "② 巡检发文页面能否正常打开…");
 
   chrome.runtime
     .sendMessage({ type: "PIPELINE_START", markdown, title, platformIds })
@@ -232,6 +237,32 @@ openListsBtn.addEventListener("click", () => {
     });
 });
 
+// ---------- 测试 WeMD 填入与点击复制 ----------
+testWemdBtn.addEventListener("click", () => {
+  const markdown =
+    markdownInput.value.trim() ||
+    "# WeMD 复制测试\n\n这是一段用于测试 **WeMD** 复制按钮的 Markdown 内容。";
+
+  currentMode = "testWemd";
+  setBusy(true);
+  setStatus("正在测试 WeMD 填入与点击复制…");
+
+  chrome.runtime
+    .sendMessage({ type: "PIPELINE_TEST_WEMD", markdown })
+    .then((resp) => {
+      setBusy(false);
+      if (!resp?.ok) {
+        setStatus("❌ WeMD 复制测试失败：" + (resp?.error || "未知错误"));
+        return;
+      }
+      setStatus(`✅ WeMD 复制成功（HTML 长度：${resp.htmlLength}）`);
+    })
+    .catch((err) => {
+      setBusy(false);
+      setStatus("❌ WeMD 测试启动失败：" + String(err));
+    });
+});
+
 async function finishFetchLinks(results) {
   if (!Array.isArray(results)) return;
   renderResults(results);
@@ -275,9 +306,13 @@ function handleProgress(msg) {
     case "start":
       break;
     case "wemd":
-      if (msg.status === "start") setStatus("① WeMD 排版中…");
-      else if (msg.status === "done") setStatus("② 巡检发文页面能否正常打开…");
-      else setStatus("① WeMD 排版失败，富文本平台将退回纯文本粘贴");
+      if (msg.status === "check") setStatus("① 检测 WeMD 剪贴板权限…");
+      else if (msg.status === "start") setStatus("① WeMD 排版中…");
+      else if (msg.status === "done") {
+        setStatus(currentMode === "inspect" ? "巡检发文页面能否正常打开…" : "② 巡检发文页面能否正常打开…");
+      } else {
+        setStatus(msg.error || "① WeMD 排版失败");
+      }
       break;
     case "open":
       if (msg.status === "start") {
@@ -382,6 +417,7 @@ function setBusy(busy) {
   inspectBtn.disabled = busy;
   publishBtn.disabled = busy;
   openListsBtn.disabled = busy;
+  testWemdBtn.disabled = busy;
   pickFileBtn.disabled = busy;
   titleInput.disabled = busy;
   markdownInput.disabled = busy;

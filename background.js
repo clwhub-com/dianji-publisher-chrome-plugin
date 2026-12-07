@@ -49,6 +49,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         .then((result) => sendResponse({ ok: true, result }))
         .catch((err) => sendResponse({ ok: false, error: String(err) }));
       return true;
+    case "PIPELINE_TEST_WEMD":
+      withKeepAlive(() => runTestWemd(msg))
+        .then((result) => sendResponse(result))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
     case "PIPELINE_TEST":
       sendResponse({ ok: true, pong: Date.now() });
       return false;
@@ -77,9 +82,31 @@ async function runInspect({ platformIds }) {
   const enabled = getEnabledPlatforms(platformIds);
   console.log("[pipeline] 巡检启动，平台:", enabled.map((p) => p.id).join(", "));
   emitProgress({ event: "start", platforms: enabled.map((p) => ({ id: p.id, name: p.name })) });
+
+  if (enabled.some((p) => !p.supportsMarkdown)) {
+    await checkWemdClipboardOrThrow();
+  }
+
   const openRes = await openAndValidatePlatforms(enabled);
   emitProgress({ event: "done", results: openRes.results });
   return openRes.results;
+}
+
+async function runTestWemd({ markdown }) {
+  const r = await preprocessRichHtml(markdown, () => {
+    emitProgress({ event: "wemd", status: "start" });
+  });
+  if (r.ok && r.html) {
+    return { ok: true, htmlLength: r.html.length };
+  }
+  const errMsg = r?.error || "WeMD 复制失败";
+  if (r?.tabId != null) {
+    await injectPageError(r.tabId, "WeMD", errMsg);
+  }
+  if (r?.shouldPrompt) {
+    triggerSitePermissionPrompt(r.tabId, ["clipboard-read", "clipboard-write"]);
+  }
+  return { ok: false, error: errMsg };
 }
 
 async function runFetchLatestLinks({ platformIds }) {
@@ -159,22 +186,28 @@ async function runPipelineInner({ markdown, title, platformIds }) {
   emitProgress({ event: "start", platforms: enabled.map((p) => ({ id: p.id, name: p.name })) });
 
   // 预处理（源文章复制 Markdown 副本后、打开各平台之前）：
-  // 不支持 Markdown 的富文本平台（公众号、知乎、搜狐、百家号、头条、抖音）需要内联样式 HTML
+  // 不支持 Markdown 的富文本平台（公众号、知乎、搜狐、百家号、头条、抖音）必须使用内联样式 HTML
   let richHtml = null;
   if (enabled.some((p) => !p.supportsMarkdown)) {
-    emitProgress({ event: "wemd", status: "start" });
-    try {
-      const r = await preprocessRichHtml(markdown);
-      if (r.ok && r.html) {
-        richHtml = r.html;
-        console.log("[pipeline] WeMD 排版成功，HTML 长度:", r.html.length);
-      } else {
-        console.warn("[pipeline] WeMD 排版失败，富文本平台将退回纯文本粘贴:", r?.error);
+    emitProgress({ event: "wemd", status: "check" });
+    const r = await preprocessRichHtml(markdown, () => {
+      emitProgress({ event: "wemd", status: "start" });
+    });
+    if (r.ok && r.html) {
+      richHtml = r.html;
+      console.log("[pipeline] WeMD 排版成功，HTML 长度:", r.html.length);
+      emitProgress({ event: "wemd", status: "done" });
+    } else {
+      const errMsg = r?.error || "WeMD 排版失败";
+      emitProgress({ event: "wemd", status: "error", error: errMsg });
+      if (r?.tabId != null) {
+        await injectPageError(r.tabId, "WeMD", errMsg);
       }
-    } catch (err) {
-      console.warn("[pipeline] WeMD 预处理异常:", err);
+      if (r?.shouldPrompt) {
+        triggerSitePermissionPrompt(r.tabId, ["clipboard-read", "clipboard-write"]);
+      }
+      throw new Error(errMsg);
     }
-    emitProgress({ event: "wemd", status: richHtml ? "done" : "error", error: richHtml ? undefined : "WeMD 排版失败" });
   }
 
   // 第一阶段：依次打开所有支持的平台发文页面（加载失败最多重试 2 次），校验发文 URL
@@ -261,6 +294,20 @@ async function openAndValidatePlatforms(enabled) {
     emitProgress({ event: "open", platformId: platform.id, status: "start" });
     try {
       const landed = await openPlatformWithRetry(platform, onTabRef, MAX_OPEN_RETRIES);
+      const requiredPerms = getRequiredSitePermissions(platform);
+      if (requiredPerms.length > 0) {
+        const permResp = await verifySitePermissions(landed.id, platform.name, requiredPerms);
+        if (!permResp?.ok) {
+          const errMsg = permResp?.error || `${platform.name} 网站权限检测失败`;
+          emitProgress({ event: "open", platformId: platform.id, status: "error", error: errMsg });
+          await injectPageError(landed.id, platform.name, errMsg);
+          if (permResp?.shouldPrompt) {
+            triggerSitePermissionPrompt(landed.id, requiredPerms);
+          }
+          results.push({ platform: platform.id, ok: false, error: errMsg });
+          return { ok: false, openedTargets, results };
+        }
+      }
       openedTargets.push({ platform, tab: landed });
       results.push({ platform: platform.id, ok: true });
       emitProgress({ event: "open", platformId: platform.id, status: "done" });
@@ -604,29 +651,112 @@ function waitForWechatEditorReady(tabId, platform) {
   });
 }
 
-// ==================== WeMD 排版预处理 ====================
+// ==================== 网站权限检测 & WeMD 排版预处理 ====================
 
-async function preprocessRichHtml(markdown) {
+function getRequiredSitePermissions(platform) {
+  // 公众号走合成 paste/innerHTML，Markdown 平台走纯文本插入；其余富文本平台会调用 navigator.clipboard.write
+  if (!platform.supportsMarkdown && platform.id !== "wechat") {
+    return ["clipboard-write"];
+  }
+  return [];
+}
+
+async function verifySitePermissions(tabId, siteName, permissions) {
+  let resp = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    resp = await chrome.tabs
+      .sendMessage(tabId, { type: "CHECK_SITE_PERMISSIONS", siteName, permissions })
+      .catch((err) => ({ ok: false, retry: true, error: String(err) }));
+    if (!resp?.retry) break;
+    await sleep(500);
+  }
+  return resp || { ok: false, error: `${siteName} 权限检测无响应` };
+}
+
+function triggerSitePermissionPrompt(tabId, permissions = ["clipboard-read"]) {
+  if (tabId == null) return;
+  chrome.scripting
+    .executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: (perms) => {
+        try {
+          if (perms.includes("clipboard-read")) {
+            if (navigator.clipboard?.read) {
+              navigator.clipboard.read().catch(() => {});
+            } else if (navigator.clipboard?.readText) {
+              navigator.clipboard.readText().catch(() => {});
+            }
+          } else if (perms.includes("clipboard-write")) {
+            navigator.clipboard?.writeText?.("").catch(() => {});
+          }
+        } catch {}
+      },
+      args: [permissions]
+    })
+    .catch((err) => console.warn("[pipeline] 触发网站授权弹窗失败:", err));
+}
+
+async function checkWemdClipboardOrThrow() {
+  const wemdPerms = ["clipboard-read", "clipboard-write"];
+  emitProgress({ event: "wemd", status: "check" });
+  const tab = await openWemdTab();
+  await sleep(TAB_SETTLE_DELAY);
+  await activateTab(tab.id);
+  await sleep(ACTION_STEP_DELAY);
+
+  const permResp = await verifySitePermissions(tab.id, "WeMD", wemdPerms);
+  if (!permResp?.ok) {
+    const errMsg = permResp?.error || "WeMD 剪贴板权限检测失败";
+    emitProgress({ event: "wemd", status: "error", error: errMsg });
+    await injectPageError(tab.id, "WeMD", errMsg);
+    if (permResp?.shouldPrompt) {
+      triggerSitePermissionPrompt(tab.id, wemdPerms);
+    }
+    throw new Error(errMsg);
+  }
+
+  await chrome.tabs.remove(tab.id).catch(() => {});
+  emitProgress({ event: "wemd", status: "done" });
+}
+
+async function preprocessRichHtml(markdown, onPermissionOk) {
+  const wemdPerms = ["clipboard-read", "clipboard-write"];
   const tab = await openWemdTab();
   await sleep(TAB_SETTLE_DELAY);
 
   await activateTab(tab.id);
   await sleep(ACTION_STEP_DELAY);
 
-  const resp = await chrome.tabs.sendMessage(tab.id, { type: "WEMD_FILL", markdown });
-  if (!resp?.ok) return resp || { ok: false, error: "wemd 无响应" };
-  await sleep(ACTION_STEP_DELAY);
-  await chrome.tabs.remove(tab.id).catch(() => {});
-  return { ok: true, html: resp.html };
+  const permResp = await verifySitePermissions(tab.id, "WeMD", wemdPerms);
+  if (!permResp?.ok) {
+    return {
+      ok: false,
+      permissionError: true,
+      shouldPrompt: Boolean(permResp?.shouldPrompt),
+      tabId: tab.id,
+      error: permResp?.error || "WeMD 剪贴板权限检测失败"
+    };
+  }
+
+  onPermissionOk?.();
+  try {
+    const resp = await chrome.tabs.sendMessage(tab.id, { type: "WEMD_FILL", markdown });
+    if (!resp?.ok) {
+      return { ok: false, tabId: tab.id, error: resp?.error || "wemd 无响应" };
+    }
+    await sleep(ACTION_STEP_DELAY);
+    await chrome.tabs.remove(tab.id).catch(() => {});
+    return { ok: true, html: resp.html };
+  } catch (err) {
+    return { ok: false, tabId: tab.id, error: String(err) };
+  }
 }
 
 async function openWemdTab() {
   const existing = await chrome.tabs.query({ url: WEMD.matchUrl });
   if (existing.length > 0) {
-    const t = existing[0];
-    await activateTab(t.id);
-    await reloadAndWait(t.id, { name: "WeMD" });
-    return t;
+    await Promise.all(existing.map((t) => chrome.tabs.remove(t.id).catch(() => {})));
   }
   const tab = await chrome.tabs.create({ url: WEMD.url, active: true });
   await waitForTabComplete(tab.id, { name: "WeMD" });
