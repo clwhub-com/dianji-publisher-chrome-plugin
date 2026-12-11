@@ -10,7 +10,7 @@ const WEMD = {
 //   id:               唯一标识
 //   name:             显示名
 //   url:              发布/新建文章页面入口
-//   matchUrl:         判断 tab 加载完成与发文页 URL 校验的匹配串
+//   matchUrl:         判断 tab 加载完成与发文页 URL 校验的匹配串（支持字符串或字符串数组）
 //   articleListUrl:   主页文章列表页面（未配置表示暂不支持）
 //   supportsMarkdown: true 直接粘贴 Markdown，false 使用 WeMD 内联样式 HTML
 //   titleMaxLength:   标题最大长度限制（未设置时不截断）
@@ -33,7 +33,7 @@ const PLATFORMS = [
     id: "zhihu",
     name: "知乎",
     url: "https://zhuanlan.zhihu.com/write",
-    matchUrl: "https://zhuanlan.zhihu.com/write*",
+    matchUrl: ["https://zhuanlan.zhihu.com/write*", "https://zhuanlan.zhihu.com/p/*/edit*"],
     articleListUrl: "https://www.zhihu.com/creator/manage/creation/article",
     articleSelector: {
       url: 'div[role="list"] > div:nth-child(2) > a:nth-child(1)',

@@ -36,6 +36,18 @@ function savePipelineState() {
   chrome.storage.local.set({ [PIPELINE_STATE_KEY]: pipelineState }).catch(() => {});
 }
 
+// MV3 service worker 每次启动时，上一次「运行中」的 pipeline 已随 worker 销毁而失效
+// （AbortController 与 tab 引用均已丢失）。这里清理 storage 中残留的 running 标记，
+// 避免侧边栏重开后误进入 busy 状态、且「停止」按钮无法复位。
+chrome.storage.local.get(PIPELINE_STATE_KEY).then((data) => {
+  const s = data[PIPELINE_STATE_KEY];
+  if (s && s.running) {
+    chrome.storage.local
+      .set({ [PIPELINE_STATE_KEY]: { running: false, mode: s.mode || "publish", statusText: "", platforms: {} } })
+      .catch(() => {});
+  }
+}).catch(() => {});
+
 function updatePipelineStateFromProgress(payload) {
   switch (payload.event) {
     case "start":
@@ -202,8 +214,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case "PIPELINE_ABORT":
       if (activeRunController && !activeRunController.signal.aborted) {
         activeRunController.abort();
-        emitProgress({ event: "aborted" });
       }
+      // 即使没有活跃运行（如插件重载后 activeRunController 已丢失），也强制重置状态并通知 UI，
+      // 让「停止」真正生效、清除残留 busy。
+      emitProgress({ event: "aborted" });
       sendResponse({ ok: true });
       return false;
     case "PIPELINE_TEST":
@@ -607,7 +621,7 @@ async function openPlatformWithRetry(platform, onTabRef, maxRetries = 2) {
         throw err;
       }
       if (attempt < maxRetries && platform.id === "wechat" && lastTabId != null) {
-        await chrome.tabs.remove(lastTabId).catch(() => {});
+        await forceCloseTab(lastTabId);
         lastTabId = null;
       }
     }
@@ -620,21 +634,50 @@ function isValidEditorUrl(platform, url) {
   if (platform.id === "wechat") {
     return url.includes("appmsg") && /[?&]token=[^&#]+/.test(url);
   }
-  const pattern = (platform.matchUrl || platform.url)
-    .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*/g, ".*");
-  return new RegExp(`^${pattern}$`).test(url);
+  const patterns = Array.isArray(platform.matchUrl)
+    ? platform.matchUrl
+    : [platform.matchUrl || platform.url];
+  return patterns.some((p) => {
+    const regex = p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+    return new RegExp(`^${regex}$`).test(url);
+  });
+}
+
+// 静默关闭 tab：tabs.remove 关闭「有未保存内容」的 tab 时仍会触发 beforeunload 确认框，
+// 因此先注入脚本剥离页面的 beforeunload 处理，再关闭，实现真正无弹框的强制关闭。
+async function forceCloseTab(tabId) {
+  if (tabId == null) return;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: () => {
+        window.onbeforeunload = null;
+        if (document.body) document.body.onbeforeunload = null;
+        // 捕获阶段拦截，阻止页面自身（bubble / onbeforeunload）的 beforeunload 处理器弹出确认框
+        window.addEventListener(
+          "beforeunload",
+          (e) => {
+            e.stopImmediatePropagation();
+          },
+          true
+        );
+      }
+    });
+  } catch {
+    // 注入失败（如页面已销毁 / 不可注入）时退化为普通关闭
+  }
+  await chrome.tabs.remove(tabId).catch(() => {});
 }
 
 async function openPlatformTab(platform, onTabRef) {
   const existing = await chrome.tabs.query({ url: platform.matchUrl });
+
+  // 打开新 tab 前，先强制关闭已存在的平台 tab（避免复用脏页面）
   if (existing.length > 0) {
-    const t = existing[0];
-    onTabRef?.(t.id);
-    await activateTab(t.id);
-    await navigateAndWait(t.id, { active: true, url: platform.url }, platform);
-    return t;
+    await Promise.all(existing.map((t) => forceCloseTab(t.id)));
   }
+
   const tab = await chrome.tabs.create({ url: platform.url, active: true });
   onTabRef?.(tab.id);
   await waitForTabComplete(tab.id, platform);
@@ -661,25 +704,22 @@ function wechatEditorUrl(token) {
 async function openWechatEditorTab(platform, onTabRef) {
   const mpTabs = await chrome.tabs.query({ url: platform.matchUrl });
   let cachedToken = null;
-  let homeTabToClose = null;
   for (const t of mpTabs) {
     const m = (t.url || "").match(/[?&]token=([^&#]+)/);
     if (m) {
       cachedToken = m[1];
-      if (!(t.url || "").includes("appmsg")) {
-        homeTabToClose = t;
-      }
       break;
     }
   }
 
+  // 打开新编辑 tab 前，先强制关闭所有已存在的公众号 tab（无弹框）
+  if (mpTabs.length > 0) {
+    await Promise.all(mpTabs.map((t) => forceCloseTab(t.id)));
+  }
+
   if (cachedToken) {
     console.log("[pipeline] 提取到公众号 token，在新 tab 打开编辑页:", cachedToken);
-    const editorTab = await openWechatEditorInNewTab(cachedToken, platform, onTabRef);
-    if (homeTabToClose) {
-      await chrome.tabs.remove(homeTabToClose.id).catch(() => {});
-    }
-    return editorTab;
+    return await openWechatEditorInNewTab(cachedToken, platform, onTabRef);
   }
 
   console.log("[pipeline] 无带 token 的公众号 tab，先开首页拿 token");

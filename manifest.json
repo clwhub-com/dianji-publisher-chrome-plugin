@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "抵岸纪 GEO内容发布助手",
-  "description": "抵岸纪 GEO内容发布助手——一篇内容一键分发到多个内容平台",
-  "version": "0.1.0",
+  "description": "抵岸纪 GEO内容发布助手, 一篇内容一键分发到多个内容平台",
+  "version": "0.1.1",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",

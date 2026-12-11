@@ -161,10 +161,10 @@
     }
 
     editor.focus();
-    execCmd(document, "selectAll");
+    await clearAndWait(document, editor);
     execCmd(document, "insertText", markdown);
 
-    await sleep(600);
+    await sleep(500);
 
     const btn = document.querySelector('button[aria-label="复制到公众号"]');
     if (!btn) {
@@ -217,7 +217,7 @@
       return { ok: false, retry: true, error: "未找到编辑器元素" };
     }
 
-    fillTitle(title);
+    await fillTitle(title);
     editor.focus();
 
     if (editor.tagName !== "TEXTAREA" && editor.tagName !== "INPUT") {
@@ -229,7 +229,7 @@
       }
     }
 
-    execCmd(document, "selectAll");
+    await clearAndWait(document, editor);
     const ok = execCmd(document, "insertText", markdown);
     return ok ? { ok: true, method: "insertText" } : { ok: false, error: "粘贴失败" };
   }
@@ -242,7 +242,7 @@
       return { ok: false, retry: true, error: "博客园编辑器尚未就绪" };
     }
 
-    fillTitle(title);
+    await fillTitle(title);
     return pastePlainMarkdown(editor, markdown, "cnblogs", "博客园");
   }
 
@@ -259,13 +259,13 @@
       return { ok: false, retry: true, error: "CSDN 编辑器尚未就绪" };
     }
 
-    fillTitle(title);
+    await fillTitle(title);
     return pastePlainMarkdown(editor, markdown, "csdn", "CSDN");
   }
 
   function findCsdnEditor() {
     return findBestEditor(
-      'pre[contenteditable="true"], .cledit-section, .editor [contenteditable="true"], [contenteditable="true"], textarea',
+      'pre[contenteditable="true"], .editor [contenteditable="true"], [contenteditable="true"], textarea',
       { minWidth: 150, minHeight: 80, allowIframe: true, iframeMinHeight: 80, exclude: (el) => el.id === "article-title" }
     );
   }
@@ -276,39 +276,41 @@
       return { ok: false, retry: true, error: "掘金编辑器尚未就绪" };
     }
 
-    fillTitle(title);
+    await fillTitle(title);
 
-    // CodeMirror 5 的实际输入载体是内部的 textarea 或 .CodeMirror-code[contenteditable]
-    const target = editor.classList.contains("CodeMirror")
-      ? editor.querySelector("textarea, .CodeMirror-code[contenteditable=true]") || editor
-      : editor;
-
+    // CM5 用内部 textarea，CM6(bytemd) 用 .cm-content 作为实际输入载体
+    const target = findJuejinTarget(editor);
     target.focus();
-    execCmd(document, "selectAll");
-    execCmd(document, "delete");
+    await clearAndWait(document, target);
+    execCmd(document, "insertText", markdown);
+    await sleep(250);
 
-    const dt = new DataTransfer();
-    dt.setData("text/plain", markdown);
-    target.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
-    await sleep(150);
-
-    const currentText = (editor.innerText || editor.textContent || editor.value || "").trim();
-    if (!currentText) {
-      execCmd(document, "insertText", markdown);
-      await sleep(100);
-    }
-
-    const finalText = (editor.innerText || editor.textContent || editor.value || "").trim();
-    return finalText
-      ? { ok: true, method: "juejin-markdown" }
-      : { ok: false, error: "掘金正文写入失败" };
+    return readJuejinText(editor)
+      ? { ok: true, method: "juejin-insertText" }
+      : { ok: false, error: "掘金正文写入失败：内容未写入编辑器" };
   }
 
   function findJuejinEditor() {
     return findBestEditor(
-      ".bytemd-editor .CodeMirror, .bytemd-editor .cm-content, .CodeMirror, .cm-content, textarea",
+      ".bytemd-editor .cm-editor, .bytemd-editor .cm-content, .cm-editor, .cm-content, .CodeMirror, textarea",
       { minWidth: 150, minHeight: 50 }
     );
+  }
+
+  function findJuejinTarget(editor) {
+    if (editor.classList.contains("CodeMirror")) {
+      return editor.querySelector("textarea, .CodeMirror-code[contenteditable=true]") || editor;
+    }
+    if (editor.classList.contains("cm-editor")) {
+      return editor.querySelector(".cm-content[contenteditable=true]") || editor;
+    }
+    return editor;
+  }
+
+  function readJuejinText(editor) {
+    const content = editor.querySelector(".cm-content, .CodeMirror-code");
+    const node = content || editor;
+    return (node.innerText || node.textContent || node.value || "").trim();
   }
 
   async function doPasteZhihu({ markdown, title, html }) {
@@ -317,13 +319,13 @@
       return { ok: false, retry: true, error: "知乎编辑器尚未就绪" };
     }
 
-    fillTitle(title);
+    await fillTitle(title);
     return pasteRichHtml(editor, { html, markdown, label: "zhihu", platformName: "知乎" });
   }
 
   function findZhihuEditor() {
     return findBestEditor(
-      '.public-DraftEditor-content, .ProseMirror, .DraftEditor-editorContainer [contenteditable], [contenteditable="true"], [contenteditable=""]',
+      '.public-DraftEditor-content, .ProseMirror, .DraftEditor-editorContainer [contenteditable], div[role="textbox"], [contenteditable="true"], [contenteditable=""]',
       { minWidth: 150, minHeight: 16 }
     );
   }
@@ -334,7 +336,7 @@
       return { ok: false, retry: true, error: "搜狐号编辑器尚未就绪" };
     }
 
-    fillTitle(title);
+    await fillTitle(title);
     return pasteRichHtml(editor, { html, markdown, label: "sohu", platformName: "搜狐号" });
   }
 
@@ -351,7 +353,7 @@
       return { ok: false, retry: true, error: "头条编辑器尚未就绪" };
     }
 
-    fillTitle(title);
+    await fillTitle(title);
     const result = await pasteRichHtml(editor, { html, markdown, label: "toutiao", platformName: "头条" });
     // 头条 Syllepsis(ProseMirror) 粘贴大段内容后会把插入片段置为选中态（蓝底全选），
     // 这里主动收起选区、让光标落在末尾，避免后续误输入替换整篇
@@ -360,9 +362,12 @@
   }
 
   function findToutiaoEditor() {
-    return findBestEditor(
-      '.ProseMirror, div[contenteditable="true"][data-placeholder], .editor-content[contenteditable="true"], [contenteditable="true"], [contenteditable=""]',
-      { minWidth: 150, minHeight: 16, allowIframe: true, iframeMinHeight: 40 }
+    return (
+      findBestEditor(".ProseMirror", { minWidth: 150, minHeight: 16 }) ||
+      findBestEditor(
+        'div[contenteditable="true"][data-placeholder], .editor-content[contenteditable="true"], [contenteditable="true"], [contenteditable=""]',
+        { minWidth: 150, minHeight: 16, allowIframe: true, iframeMinHeight: 40 }
+      )
     );
   }
 
@@ -372,7 +377,7 @@
       return { ok: false, retry: true, error: "抖音编辑器尚未就绪" };
     }
 
-    fillTitle(title);
+    await fillTitle(title);
     const result = await pasteRichHtml(editor, { html, markdown, label: "douyin", platformName: "抖音" });
     // 抖音正文同为字节系富文本编辑器，粘贴后可能自带选中态，统一收起为末尾光标
     collapseSelectionToEnd(editor);
@@ -381,7 +386,7 @@
 
   function findDouyinEditor() {
     return findBestEditor(
-      '.ProseMirror, .editor-kit-outer-container [contenteditable="true"], .outerdocbody [contenteditable="true"], div[contenteditable="true"], [contenteditable="true"], [contenteditable=""]',
+      '.ProseMirror, .editor-kit-outer-container [contenteditable="true"], .outerdocbody [contenteditable="true"], div[role="textbox"], div[contenteditable="true"], [contenteditable="true"], [contenteditable=""]',
       { minWidth: 150, minHeight: 16, allowIframe: true, iframeMinHeight: 40 }
     );
   }
@@ -396,7 +401,7 @@
       const titleEl = findBaijiahaoTitleElement(editor);
       if (titleEl) {
         if (titleEl.tagName === "TEXTAREA" || titleEl.tagName === "INPUT") {
-          fillTitleElement(titleEl, title);
+          await fillTitleElement(titleEl, title);
         } else {
           await fillLexicalTitle(titleEl, title);
         }
@@ -481,7 +486,7 @@
       if (!titleEl) {
         return { ok: false, retry: true, error: "公众号标题输入框尚未就绪" };
       }
-      fillTitleElement(titleEl, title);
+      await fillTitleElement(titleEl, title);
       titleFilled = getEditorText(titleEl).trim().length > 0;
     }
 
@@ -492,8 +497,7 @@
 
     const doc = body.ownerDocument || document;
     body.focus();
-    execCmd(doc, "selectAll");
-    execCmd(doc, "delete");
+    await clearAndWait(doc, body);
 
     if (!html) {
       return { ok: false, error: "公众号需要富文本 HTML，但未获取到排版结果" };
@@ -503,10 +507,9 @@
     dt.setData("text/html", html);
     dt.setData("text/plain", markdown);
     body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
-    if (!body.textContent.trim()) {
-      body.innerHTML = html;
-      body.dispatchEvent(new Event("input", { bubbles: true }));
-    }
+    // 微信编辑器对合成 paste 的处理是异步的：等它完成后再校验结果，
+    // 避免同步读到空而二次写入（去掉 innerHTML 兜底，杜绝正文重复两遍）
+    await sleep(300);
     return body.textContent.trim()
       ? { ok: true, method: "wechat-html", titleFilled }
       : { ok: false, error: "公众号富文本 HTML 写入失败" };
@@ -516,6 +519,7 @@
     const iframeBody = findSameOriginIframeBody(100, 40);
     if (iframeBody) return iframeBody;
 
+    // 公众号正文是页面中面积最大的可见 contenteditable（标题仅一行，面积远小于正文区）
     const nodes = [...document.querySelectorAll("[contenteditable=true]")].filter((el) =>
       isVisibleElement(el, 100, 40)
     );
@@ -524,11 +528,11 @@
 
   // ==================== 公共粘贴引擎 ====================
 
-  function pastePlainMarkdown(editor, markdown, label, platformName) {
+  async function pastePlainMarkdown(editor, markdown, label, platformName) {
     editor.focus();
 
     if (editor.tagName === "TEXTAREA") {
-      execCmd(document, "selectAll");
+      await clearAndWait(document, editor);
       execCmd(document, "insertText", markdown);
       if (!editor.value.trim()) {
         setNativeValue(editor, markdown);
@@ -540,18 +544,15 @@
     }
 
     if (editor.isContentEditable) {
-      execCmd(document, "selectAll");
-      execCmd(document, "delete");
-      execCmd(document, "insertText", markdown);
-      if (!getEditorText(editor).trim()) {
-        const dt = new DataTransfer();
-        dt.setData("text/plain", markdown);
-        editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
-      }
-      if (!getEditorText(editor).trim()) {
-        editor.textContent = markdown;
+      // markdown 源码编辑器（如 CSDN 的 pre[contenteditable]）：先清空停顿再直接写入纯文本。
+      // pre 的 white-space:pre 会保留 \n 换行；execCommand insertText 会丢失换行导致格式错乱，故弃用。
+      if (editor.textContent) {
+        editor.textContent = "";
         editor.dispatchEvent(new Event("input", { bubbles: true }));
+        await sleep(300);
       }
+      editor.textContent = markdown;
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
       return getEditorText(editor).trim()
         ? { ok: true, method: `${label}-contenteditable` }
         : { ok: false, error: `${platformName}正文写入失败` };
@@ -569,10 +570,15 @@
     editor.focus();
     await sleep(100);
     if (getEditorText(editor).trim()) {
-      execCmd(doc, "selectAll");
-      execCmd(doc, "delete");
-      await sleep(50);
+      await clearAndWait(doc, editor);
     }
+    const beforeText = getEditorText(editor).trim();
+    const isWritten = () => {
+      const afterText = getEditorText(editor).trim();
+      if (!afterText) return false;
+      if (!beforeText) return true;
+      return afterText !== beforeText && afterText.length > beforeText.length;
+    };
 
     const tmp = document.createElement("div");
     tmp.innerHTML = html;
@@ -590,7 +596,7 @@
       await sleep(80);
       const nativeOk = execCmd(doc, "paste");
       await sleep(600);
-      if (nativeOk || getEditorText(editor).trim()) {
+      if (isWritten()) {
         console.log(`[pomo] ${platformName}通过原生剪贴板 paste 写入成功, nativeOk=`, nativeOk);
         return { ok: true, method: `${label}-native-paste` };
       }
@@ -606,7 +612,7 @@
     await sleep(80);
     editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
     await sleep(600);
-    if (getEditorText(editor).trim()) {
+    if (isWritten()) {
       console.log(`[pomo] ${platformName}通过 paste-event 写入成功`);
       return { ok: true, method: `${label}-paste-event` };
     }
@@ -614,7 +620,7 @@
     // 3) insertHTML
     execCmd(doc, "insertHTML", html);
     await sleep(300);
-    if (getEditorText(editor).trim()) {
+    if (isWritten()) {
       console.log(`[pomo] ${platformName}通过 execCommand insertHTML 写入成功`);
       return { ok: true, method: `${label}-execCommand-insertHTML` };
     }
@@ -622,7 +628,8 @@
     // 4) innerHTML
     editor.innerHTML = html;
     editor.dispatchEvent(new Event("input", { bubbles: true }));
-    return getEditorText(editor).trim()
+    await sleep(150);
+    return isWritten()
       ? { ok: true, method: `${label}-innerHTML` }
       : { ok: false, error: `${platformName}富文本 HTML 写入失败` };
   }
@@ -680,7 +687,7 @@
       execCmd(document, "selectAll");
       await sleep(80);
       execCmd(document, "delete");
-      await sleep(50);
+      await sleep(300);
       execCmd(document, "insertText", short);
       await sleep(80);
     }
@@ -721,18 +728,18 @@
     return candidates.find((el) => isVisibleElement(el, 50, 10)) || candidates[0] || null;
   }
 
-  function fillTitle(title) {
+  async function fillTitle(title) {
     if (!title) return;
     const titleInput = findVisibleTitleElement();
     if (titleInput) {
-      fillTitleElement(titleInput, title);
+      await fillTitleElement(titleInput, title);
     }
   }
 
-  function fillTitleElement(el, value) {
+  async function fillTitleElement(el, value) {
     el.focus();
     if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-      execCmd(document, "selectAll");
+      await clearAndWait(document, el);
       execCmd(document, "insertText", value);
       if (el.value !== value) {
         setNativeValue(el, value);
@@ -740,7 +747,7 @@
       el.dispatchEvent(new Event("change", { bubbles: true }));
       el.dispatchEvent(new Event("blur", { bubbles: true }));
     } else {
-      execCmd(document, "selectAll");
+      await clearAndWait(document, el);
       execCmd(document, "insertText", value);
       if (!el.textContent.trim()) {
         const dt = new DataTransfer();
@@ -830,6 +837,36 @@
   function execCmd(doc, commandId, value = null) {
     const fn = doc && doc["execCommand"];
     return typeof fn === "function" ? fn.call(doc, commandId, false, value) : false;
+  }
+
+  async function clearAndWait(doc = document, target = null) {
+    execCmd(doc, "selectAll");
+    if (target && target.tagName !== "TEXTAREA" && target.tagName !== "INPUT") {
+      // Lexical / ProseMirror 异步同步 DOM selection，全选后等待同步再删
+      await sleep(100);
+    }
+    execCmd(doc, "delete");
+    if (target && target.tagName !== "TEXTAREA" && target.tagName !== "INPUT" && getEditorText(target).trim()) {
+      target.dispatchEvent(
+        new InputEvent("beforeinput", {
+          inputType: "deleteContentBackward",
+          bubbles: true,
+          cancelable: true
+        })
+      );
+      if (getEditorText(target).trim()) {
+        target.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Backspace",
+            code: "Backspace",
+            keyCode: 8,
+            bubbles: true,
+            cancelable: true
+          })
+        );
+      }
+    }
+    await sleep(300);
   }
 
   function sleep(ms) {
