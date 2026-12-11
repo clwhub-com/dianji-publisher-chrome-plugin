@@ -12,7 +12,7 @@
 [badge-ver]: https://img.shields.io/badge/Version-0.1.0-green?style=flat-square
 [badge-license]: https://img.shields.io/badge/License-MIT-yellow?style=flat-square
 
-基于 Chrome Manifest V3 Side Panel 的多平台文章分发与最新文章链接提取工具，已正式上架 [Chrome Web Store](https://chromewebstore.google.com/detail/%E6%8A%B5%E5%B2%B8%E7%BA%AA-geo%E5%86%85%E5%AE%B9%E5%8F%91%E5%B8%83%E5%8A%A9%E6%89%8B/gmkmilelkcdkilfmjdolbknlclffjmgm)，由 [抵岸纪](https://growth.clwhub.com) 开源维护。
+基于 Chrome Manifest V3 Side Panel 的多平台文章分发与最新文章链接提取工具，已正式上架 [Chrome Web Store](https://chromewebstore.google.com/detail/%E6%8A%B5%E5%B2%B8%E7%BA%AA-geo%E5%86%85%E5%AE%B9%E5%8F%91%E5%B8%83%E5%8A%A9%E6%89%8B/gmkmilelkcdkilfmjdolbknlclffjmgm)，可前往 [插件主页](https://growth.clwhub.com/geo-tools/publisher) 了解详情，由 [抵岸纪](https://growth.clwhub.com) 开源维护。
 
 帮助品牌与内容团队将 Markdown 内容一键分发至 9 大主流内容平台并批量提取文章链接，搭配 [抵岸纪免费 GEO 工具](https://growth.clwhub.com/geo-tools)（GEO 排名查询、AI 搜索提示词研究、AI 搜索拆解），打通从 AI 搜索诊断到多平台信源布局的完整链路。
 
@@ -78,5 +78,6 @@
 
 [抵岸纪](https://growth.clwhub.com) 专注于 AI 搜索优化（GEO）服务与企业知识库建设，围绕真实产品、案例与公司信息打造可核对、口径一致的内容体系，让品牌在豆包、DeepSeek 等主流 AI 平台中被准确理解与推荐。
 
+- **插件主页**：[https://growth.clwhub.com/geo-tools/publisher](https://growth.clwhub.com/geo-tools/publisher)
 - **官网主页**：[https://growth.clwhub.com](https://growth.clwhub.com)
 - **免费 GEO 工具**：[GEO 排名查询 / AI 搜索提示词研究 / AI 搜索拆解](https://growth.clwhub.com/geo-tools)
