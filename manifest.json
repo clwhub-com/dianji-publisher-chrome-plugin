@@ -31,7 +31,11 @@
     "https://passport.baidu.com/*",
     "https://mp.toutiao.com/*",
     "https://creator.douyin.com/*",
-    "https://mp.weixin.qq.com/*"
+    "https://mp.weixin.qq.com/*",
+    "https://developer.cloud.tencent.com/*",
+    "https://cloud.tencent.com/*",
+    "https://developer.aliyun.com/*",
+    "https://account.aliyun.com/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -49,7 +53,9 @@
         "https://baijiahao.baidu.com/*",
         "https://mp.toutiao.com/*",
         "https://creator.douyin.com/*",
-        "https://mp.weixin.qq.com/*"
+        "https://mp.weixin.qq.com/*",
+        "https://developer.cloud.tencent.com/*",
+        "https://developer.aliyun.com/*"
       ],
       "js": [
         "content/platform.js"

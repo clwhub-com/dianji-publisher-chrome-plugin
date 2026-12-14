@@ -206,6 +206,10 @@
         return doPasteToutiao({ markdown, title: resolvedTitle, html });
       case "creator.douyin.com":
         return doPasteDouyin({ markdown, title: resolvedTitle, html });
+      case "developer.cloud.tencent.com":
+        return doPasteTencentCloud({ markdown, title: resolvedTitle });
+      case "developer.aliyun.com":
+        return doPasteAliyun({ markdown, title: resolvedTitle });
       default:
         return doPasteGeneric({ markdown, title: resolvedTitle });
     }
@@ -268,6 +272,85 @@
       'pre[contenteditable="true"], .editor [contenteditable="true"], [contenteditable="true"], textarea',
       { minWidth: 150, minHeight: 80, allowIframe: true, iframeMinHeight: 80, exclude: (el) => el.id === "article-title" }
     );
+  }
+
+  async function doPasteTencentCloud({ markdown, title }) {
+    let editor = findTencentCloudMdEditor();
+    if (!editor) {
+      const switchBtn = findTencentCloudSwitchMdButton();
+      if (!switchBtn) {
+        return { ok: false, retry: true, error: "腾讯云编辑器尚未就绪" };
+      }
+      switchBtn.click();
+      // 点击「切换 MD 编辑器」无确认弹窗，等待 CM6 Markdown 编辑器渲染完成
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        await sleep(200);
+        editor = findTencentCloudMdEditor();
+        if (editor) break;
+      }
+      if (!editor) {
+        return { ok: false, retry: true, error: "腾讯云切换 MD 编辑器超时" };
+      }
+    }
+
+    if (title) {
+      const titleEl = document.querySelector("textarea.cdc-article-editor__title-input");
+      if (titleEl) {
+        await fillTitleElement(titleEl, title);
+      } else {
+        await fillTitle(title);
+      }
+    }
+
+    editor.focus();
+    await clearAndWait(document, editor);
+    execCmd(document, "insertText", markdown);
+    await sleep(250);
+
+    return (editor.innerText || editor.textContent || "").trim()
+      ? { ok: true, method: "tencent-cm6-insertText" }
+      : { ok: false, error: "腾讯云正文写入失败：内容未写入编辑器" };
+  }
+
+  function findTencentCloudMdEditor() {
+    const candidates = document.querySelectorAll(
+      '.cm-editor .cm-content[contenteditable="true"][data-language="markdown"], .cm-editor .cm-content[contenteditable="true"]'
+    );
+    return [...candidates].find((el) => isVisibleElement(el, 150, 50)) || null;
+  }
+
+  function findTencentCloudSwitchMdButton() {
+    const btns = document.querySelectorAll(".cdc-article-editor__header-opts .header-btn");
+    return (
+      [...btns].find((el) => {
+        const text = (el.textContent || "").replace(/\s+/g, "");
+        return text.includes("切换") && text.toUpperCase().includes("MD");
+      }) || null
+    );
+  }
+
+  async function doPasteAliyun({ markdown, title }) {
+    const editor = findAliyunEditor();
+    if (!editor) {
+      return { ok: false, retry: true, error: "阿里云编辑器尚未就绪" };
+    }
+
+    if (title) {
+      const titleEl = document.querySelector('input#title[placeholder*="标题"], input#title');
+      if (titleEl) {
+        await fillTitleElement(titleEl, title);
+      } else {
+        await fillTitle(title);
+      }
+    }
+
+    return pastePlainMarkdown(editor, markdown, "aliyun", "阿里云");
+  }
+
+  function findAliyunEditor() {
+    const candidates = document.querySelectorAll(".mditor .body .editor textarea.textarea");
+    return [...candidates].find((el) => isVisibleElement(el, 150, 80)) || null;
   }
 
   async function doPasteJuejin({ markdown, title }) {

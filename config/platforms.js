@@ -136,6 +136,24 @@ const PLATFORMS = [
     supportsMarkdown: false,
     titleMaxLength: 64,
     enabled: true
+  },
+  {
+    id: "tencent_cloud",
+    name: "腾讯云",
+    url: "https://developer.cloud.tencent.com/developer/article/write-new",
+    matchUrl: "https://developer.cloud.tencent.com/developer/article/write-new*",
+    supportsMarkdown: true,
+    titleMaxLength: 64,
+    enabled: true
+  },
+  {
+    id: "aliyun",
+    name: "阿里云",
+    url: "https://developer.aliyun.com/article/new#/",
+    matchUrl: "https://developer.aliyun.com/article/new*",
+    supportsMarkdown: true,
+    titleMaxLength: 64,
+    enabled: true
   }
 ];
 
